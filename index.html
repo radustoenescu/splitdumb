@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Splitdumb — Hello World</title>
+
+    <!-- Pico.css (classless semantic styling) -->
+    <link
+        rel="stylesheet"
+        href="https://cdn.jsdelivr.net/npm/@picocss/pico@2/css/pico.min.css"
+    />
+    <!-- Local stylesheet overrides -->
+    <link rel="stylesheet" href="./style.css" />
+
+    <!-- PyScript (MicroPython runtime) -->
+    <link rel="stylesheet" href="https://pyscript.net/releases/2026.7.2/core.css" />
+    <script type="module" src="https://pyscript.net/releases/2026.7.2/core.js"></script>
+</head>
+<body>
+    <header class="container">
+        <nav>
+            <ul>
+                <li><strong>Splitdumb</strong></li>
+            </ul>
+            <ul>
+                <li><small id="runtime-status" aria-busy="true">Loading MicroPython…</small></li>
+            </ul>
+        </nav>
+    </header>
+
+    <main class="container">
+        <article>
+            <header>
+                <h1>Hello from Browser Python</h1>
+                <p>Plain HTML + Pico.css + PyScript (MicroPython) with zero JS build step.</p>
+            </header>
+
+            <form id="greet-form">
+                <label for="name-input">Your name</label>
+                <div role="group">
+                    <input
+                        id="name-input"
+                        type="text"
+                        placeholder="World"
+                        autocomplete="off"
+                    />
+                    <button type="submit" id="greet-btn" disabled>Greet</button>
+                </div>
+            </form>
+
+            <p id="greeting-output" class="output"></p>
+
+            <hr />
+
+            <div class="counter-row">
+                <button type="button" id="counter-btn" class="secondary" disabled>
+                    Clicked 0 times
+                </button>
+            </div>
+
+            <footer>
+                <small id="runtime-info">Waiting for runtime…</small>
+            </footer>
+        </article>
+    </main>
+
+    <script type="mpy" src="./app.py" config="./pyscript.json"></script>
+</body>
+</html>

@@ -1,0 +1,19 @@
+:root {
+    --pico-font-size: 100%;
+}
+
+header nav {
+    border-bottom: 1px solid var(--pico-muted-border-color);
+    margin-bottom: 1rem;
+}
+
+.output {
+    min-height: 1.5rem;
+    font-weight: 500;
+}
+
+.counter-row {
+    display: flex;
+    align-items: center;
+    gap: 1rem;
+}
