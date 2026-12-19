@@ -10,12 +10,30 @@ body {
 header nav {
     border-bottom: 1px solid var(--pico-muted-border-color);
     margin-bottom: 1rem;
+    flex-wrap: wrap;
+    gap: 0.25rem 0.5rem;
 }
 
 .nav-tab {
     padding: 0.25rem 0.5rem;
     border-radius: 0.35rem;
     text-decoration: none;
+    white-space: nowrap;
+}
+
+@media (max-width: 480px) {
+    header nav ul li {
+        padding: 0.35rem 0.25rem;
+    }
+
+    .nav-tab {
+        padding: 0.2rem 0.4rem;
+        font-size: 0.9rem;
+    }
+}
+
+.field-label {
+    font-weight: 500;
 }
 
 .nav-tab.active {

@@ -556,22 +556,30 @@ def _open_expense_form(expense: dict | None, back_to: str = "expenses") -> None:
     _show_screen("form")
 
 
-def _add_tags_from_input() -> None:
+def _clear_form_error() -> None:
+    err_el = _el("#form-error")
+    err_el.textContent = ""
+    err_el.setAttribute("hidden", "")
+
+
+def _add_tags_from_input() -> bool:
     inp = _el("#exp-tag-input")
     raw = str(inp.value).strip()
     if not raw:
-        return
+        return True
     err_el = _el("#form-error")
     try:
         tokens = core.parse_tag_input(raw)
         merged = core.normalize_tags(form_tags + tokens, is_settlement=editing_is_settlement)
         form_tags[:] = merged
         inp.value = ""
-        err_el.setAttribute("hidden", "")
+        _clear_form_error()
         _render_form_tags()
+        return True
     except ValueError as exc:
         err_el.textContent = str(exc)
         err_el.removeAttribute("hidden")
+        return False
 
 
 # ---------------------------------------------------------------------------
@@ -636,6 +644,13 @@ def _render_analytics_tag_picker() -> None:
 def _analytics_tag_mode() -> str:
     checked = document.querySelector('input[name="analytics_tag_mode"]:checked')
     return str(checked.value) if not backend._is_nullish(checked) else "and"
+
+
+def _set_analytics_tag_mode(mode: str) -> None:
+    radios = document.querySelectorAll('input[name="analytics_tag_mode"]')
+    for i in range(int(radios.length)):
+        r = radios.item(i)
+        r.checked = str(r.value) == mode
 
 
 async def _run_analytics() -> None:
@@ -896,17 +911,37 @@ async def on_click_analytics_expense(event) -> None:
 
 @when("change", "#expense-form")
 def on_form_change(event) -> None:
+    _clear_form_error()
     _update_split_ui()
+
+
+@when("input", "#exp-title")
+def on_title_input(event) -> None:
+    _clear_form_error()
 
 
 @when("input", "#exp-amount")
 def on_amount_input(event) -> None:
+    _clear_form_error()
     _update_split_ui()
 
 
 @when("input", "#exp-custom-pct")
 def on_custom_pct_input(event) -> None:
+    _clear_form_error()
     _update_split_ui()
+
+
+@when("input", "#exp-tag-input")
+def on_tag_input(event) -> None:
+    _clear_form_error()
+
+
+@when("keydown", "#exp-tag-input")
+def on_tag_keydown(event) -> None:
+    if str(getattr(event, "key", "")) == "Enter":
+        event.preventDefault()
+        _add_tags_from_input()
 
 
 @when("click", "#exp-add-tag-btn")
@@ -947,7 +982,8 @@ def on_form_cancel(event) -> None:
 async def on_expense_save(event) -> None:
     global last_used_currency
     event.preventDefault()
-    _add_tags_from_input()
+    if not _add_tags_from_input():
+        return
     err_el = _el("#form-error")
     err_el.setAttribute("hidden", "")
 
@@ -1121,6 +1157,11 @@ async def on_analytics_preset_click(event) -> None:
     await _run_analytics()
 
 
+@when("change", ".tag-mode-toggle")
+async def on_analytics_tag_mode_change(event) -> None:
+    await _run_analytics()
+
+
 @when("click", "#analytics-apply-btn")
 async def on_analytics_apply(event) -> None:
     await _run_analytics()
@@ -1131,6 +1172,7 @@ async def on_analytics_clear(event) -> None:
     analytics_selected_tags.clear()
     _el("#analytics-from").value = ""
     _el("#analytics-to").value = ""
+    _set_analytics_tag_mode("and")
     _render_analytics_tag_picker()
     await _run_analytics()
 
