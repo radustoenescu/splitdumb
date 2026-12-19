@@ -36,9 +36,13 @@ return_screen: str = "expenses"
 # Analytics state
 analytics_selected_tags: list[str] = []
 
+# Toast state (global task ref prevents MicroPython GC of in-flight sleep)
+_toast_task = None
+_toast_seq: int = 0
+
 
 # ---------------------------------------------------------------------------
-# DOM & Date Helpers
+# DOM, Toast & Date Helpers
 # ---------------------------------------------------------------------------
 def _el(selector: str):
     return document.querySelector(selector)
@@ -56,6 +60,25 @@ def _closest(event, selector: str):
     # Call target.closest(...) directly (detaching DOM methods throws Illegal invocation)
     found = target.closest(selector)
     return None if backend._is_nullish(found) else found
+
+
+async def _hide_toast_later(seq: int) -> None:
+    await asyncio.sleep(2.4)
+    if seq == _toast_seq:
+        toast = _el("#toast")
+        if not backend._is_nullish(toast):
+            toast.setAttribute("hidden", "")
+
+
+def _show_toast(message: str) -> None:
+    global _toast_task, _toast_seq
+    toast = _el("#toast")
+    if backend._is_nullish(toast):
+        return
+    _toast_seq += 1
+    toast.textContent = message
+    toast.removeAttribute("hidden")
+    _toast_task = asyncio.create_task(_hide_toast_later(_toast_seq))
 
 
 def _today_iso() -> str:
@@ -96,6 +119,13 @@ def _partner_profile() -> dict | None:
     return None
 
 
+def _partner_name() -> str:
+    partner = _partner_profile()
+    if partner:
+        return str(partner.get("display_name") or partner.get("email") or "Partner")
+    return "Other person"
+
+
 def _display_name(user_id: str) -> str:
     if current_user and user_id == current_user.id:
         return "You"
@@ -119,6 +149,25 @@ def _default_expense_currency() -> str:
     return config.DEFAULT_EXPENSE_CURRENCY
 
 
+def _sync_segmented_radios(name: str) -> None:
+    radios = document.querySelectorAll(f'input[name="{name}"]')
+    for i in range(int(radios.length)):
+        r = radios.item(i)
+        parent = getattr(r, "parentElement", None)
+        if not backend._is_nullish(parent):
+            if bool(r.checked):
+                parent.classList.add("is-active")
+            else:
+                parent.classList.remove("is-active")
+
+
+def _render_header_user() -> None:
+    prof = _my_profile()
+    name = str(prof.get("display_name") or prof.get("email") or "Me")
+    _el("#header-user-name").textContent = name
+    _el("#header-user-avatar").textContent = core.extract_initials(name)
+
+
 def _show_top_view(view_id: str) -> None:
     for name in ("loading-view", "login-view", "app-view"):
         el = _el(f"#{name}")
@@ -128,15 +177,19 @@ def _show_top_view(view_id: str) -> None:
             el.setAttribute("hidden", "")
     nav = _el("#app-nav")
     boot_wrap = _el("#boot-status-wrap")
+    user_pill = _el("#header-user-pill")
     if view_id == "app-view":
         nav.removeAttribute("hidden")
         boot_wrap.setAttribute("hidden", "")
+        user_pill.removeAttribute("hidden")
     else:
         nav.setAttribute("hidden", "")
         boot_wrap.removeAttribute("hidden")
+        user_pill.setAttribute("hidden", "")
 
 
-def _show_screen(screen: str) -> None:
+def _show_screen(screen: str, scroll_top: bool = True) -> None:
+    document.body.setAttribute("data-screen", screen)
     screens = {
         "expenses": "expenses-screen",
         "form": "expense-form-screen",
@@ -155,6 +208,8 @@ def _show_screen(screen: str) -> None:
             link.classList.add("active")
         else:
             link.classList.remove("active")
+    if scroll_top:
+        window.scrollTo(0, 0)
 
 
 def _set_app_error(message: str | None) -> None:
@@ -196,19 +251,40 @@ def _populate_currency_select(select_el, selected: str) -> None:
 # Rendering: Expenses & Balances
 # ---------------------------------------------------------------------------
 def _render_balances() -> None:
+    card_el = _el("#balance-card")
+    badge_el = _el("#balance-badge")
     lines_el = _el("#balance-lines")
     cons_el = _el("#balance-consolidated")
     settle_btn = _el("#open-settle-btn")
     lines_el.innerHTML = ""
 
     if not current_balances:
+        card_el.setAttribute("data-state", "settled")
+        badge_el.className = "status-pill is-settled"
+        badge_el.textContent = "Settled"
+        badge_el.removeAttribute("hidden")
+
         span = document.createElement("span")
-        span.className = "amount-zero"
+        span.className = "balance-settled amount-zero"
         span.textContent = "All settled up!"
         lines_el.appendChild(span)
         cons_el.setAttribute("hidden", "")
         settle_btn.disabled = True
         return
+
+    has_pos = any(int(b["net_cents"]) > 0 for b in current_balances)
+    has_neg = any(int(b["net_cents"]) < 0 for b in current_balances)
+    if has_pos and has_neg:
+        state_key, badge_text = "mixed", "Multi-currency"
+    elif has_pos:
+        state_key, badge_text = "pos", "Owed to you"
+    else:
+        state_key, badge_text = "neg", "You owe"
+
+    card_el.setAttribute("data-state", state_key)
+    badge_el.className = f"status-pill is-{state_key}"
+    badge_el.textContent = badge_text
+    badge_el.removeAttribute("hidden")
 
     settle_btn.disabled = _partner_profile() is None
     for item in current_balances:
@@ -240,11 +316,36 @@ def _render_balances() -> None:
         cons_el.setAttribute("hidden", "")
 
 
-def _build_expense_row_el(exp: dict):
+def _split_badge_text(exp: dict, is_settle: bool) -> str:
+    if is_settle:
+        return ""
+    bps = int(exp.get("other_share_bps", 5000))
+    mode = str(exp.get("split_mode") or "equal")
+    if mode == "equal" and bps == 5000:
+        return ""
+    if bps == 0:
+        return "0%"
+    if mode == "full" or bps == 10000:
+        return "100%"
+    return f"{core.bps_to_percent_str(bps)}%"
+
+
+def _build_expense_row_el(exp: dict, today: str, day_dd: str, short_mon: str):
     row = document.createElement("div")
     is_settle = bool(exp.get("is_settlement")) or (core.SETTLEMENT_TAG in (exp.get("tags") or []))
     row.className = "expense-row" + (" is-settlement" if is_settle else "")
     row.setAttribute("data-expense-id", str(exp["id"]))
+
+    tile = document.createElement("div")
+    tile.className = "expense-date-tile" + (" is-settlement-tile" if is_settle else "")
+    mon_el = document.createElement("span")
+    mon_el.className = "date-tile-month"
+    mon_el.textContent = short_mon
+    day_el = document.createElement("span")
+    day_el.className = "date-tile-day"
+    day_el.textContent = day_dd
+    tile.appendChild(mon_el)
+    tile.appendChild(day_el)
 
     main = document.createElement("div")
     main.className = "expense-main"
@@ -257,7 +358,21 @@ def _build_expense_row_el(exp: dict):
     meta = document.createElement("div")
     meta.className = "expense-meta"
     payer_name = _display_name(str(exp["paid_by"]))
-    meta.textContent = f"{exp['expense_date']} · Paid by {payer_name}"
+    exp_date_str = str(exp.get("expense_date") or "")
+    try:
+        rel_day = core.format_relative_day(exp_date_str, today)
+    except ValueError:
+        rel_day = exp_date_str
+    meta_text = document.createElement("span")
+    meta_text.textContent = f"{rel_day} · Paid by {payer_name}"
+    meta.appendChild(meta_text)
+
+    split_badge = _split_badge_text(exp, is_settle)
+    if split_badge:
+        sb = document.createElement("span")
+        sb.className = "split-mini-badge"
+        sb.textContent = split_badge
+        meta.appendChild(sb)
     main.appendChild(meta)
 
     tags = exp.get("tags") or []
@@ -270,6 +385,9 @@ def _build_expense_row_el(exp: dict):
             chip.textContent = f"#{tag}"
             chips.appendChild(chip)
         main.appendChild(chips)
+
+    right = document.createElement("div")
+    right.className = "expense-right"
 
     amounts = document.createElement("div")
     amounts.className = "expense-amounts"
@@ -292,8 +410,17 @@ def _build_expense_row_el(exp: dict):
         impact.textContent = "personal"
     amounts.appendChild(impact)
 
+    chevron = document.createElement("span")
+    chevron.className = "row-chevron"
+    chevron.setAttribute("aria-hidden", "true")
+    chevron.textContent = "›"
+
+    right.appendChild(amounts)
+    right.appendChild(chevron)
+
+    row.appendChild(tile)
     row.appendChild(main)
-    row.appendChild(amounts)
+    row.appendChild(right)
     return row
 
 
@@ -301,13 +428,30 @@ def _render_expense_list(container_selector: str, expenses: list[dict], empty_ms
     container = _el(container_selector)
     container.innerHTML = ""
     if not expenses:
+        box = document.createElement("div")
+        box.className = "empty-state"
         p = document.createElement("p")
-        p.className = "muted-label"
+        p.className = "empty-state-text"
         p.textContent = empty_msg
-        container.appendChild(p)
+        box.appendChild(p)
+        container.appendChild(box)
         return
+
+    today = _today_iso()
+    current_month = ""
     for exp in expenses:
-        container.appendChild(_build_expense_row_el(exp))
+        exp_date_str = str(exp.get("expense_date") or "")
+        try:
+            day_dd, short_mon, month_year = core.format_date_parts(exp_date_str)
+        except ValueError:
+            day_dd, short_mon, month_year = "--", "---", exp_date_str
+        if month_year and month_year != current_month:
+            hdr = document.createElement("div")
+            hdr.className = "feed-month-header"
+            hdr.textContent = month_year
+            container.appendChild(hdr)
+            current_month = month_year
+        container.appendChild(_build_expense_row_el(exp, today, day_dd, short_mon))
 
 
 # ---------------------------------------------------------------------------
@@ -325,6 +469,7 @@ async def _refresh_home() -> None:
     _set_app_error(None)
     profiles = await active_backend.get_profiles()
     profiles_by_id = {str(p["id"]): p for p in profiles}
+    _render_header_user()
 
     await _refresh_fx()
     current_balances = await active_backend.get_balances(current_user.id)
@@ -347,7 +492,7 @@ async def _refresh_home() -> None:
     _render_expense_list(
         "#expenses-list",
         feed_expenses,
-        "No expenses yet. Tap '+ Add' to log your first expense.",
+        "No expenses yet. Tap 'Add expense' to log your first purchase.",
     )
     await _update_pagination_controls()
     _render_settings()
@@ -421,12 +566,41 @@ def _set_split_mode_radio(mode: str) -> None:
     for i in range(int(radios.length)):
         r = radios.item(i)
         r.checked = str(r.value) == mode
+    _sync_segmented_radios("split_mode")
+
+
+def _sync_payer_pills() -> None:
+    active_id = str(_el("#exp-paid-by").value)
+    buttons = document.querySelectorAll("#payer-pills [data-payer-id]")
+    for i in range(int(buttons.length)):
+        btn = buttons.item(i)
+        is_sel = str(btn.getAttribute("data-payer-id")) == active_id
+        if is_sel:
+            btn.classList.add("is-active")
+            btn.setAttribute("aria-pressed", "true")
+        else:
+            btn.classList.remove("is-active")
+            btn.setAttribute("aria-pressed", "false")
 
 
 def _update_split_ui() -> None:
+    _sync_segmented_radios("split_mode")
+    _sync_payer_pills()
+
     mode = _selected_split_mode()
     custom_wrap = _el("#custom-pct-wrap")
+    custom_label = _el("#custom-pct-label")
     preview = _el("#split-preview")
+
+    payer_id = str(_el("#exp-paid-by").value)
+    i_paid = bool(current_user and payer_id == current_user.id)
+    partner_label = _partner_name()
+    payer_label = _display_name(payer_id)
+
+    if i_paid:
+        custom_label.textContent = f"{partner_label}'s share (%)"
+    else:
+        custom_label.textContent = "Your share (%)"
 
     if mode == "custom" and not editing_is_settlement:
         custom_wrap.removeAttribute("hidden")
@@ -441,14 +615,16 @@ def _update_split_ui() -> None:
         if mode == "custom":
             bps = core.parse_percent_to_bps(str(_el("#exp-custom-pct").value))
         _, owed = core.compute_owed_cents(amount_cents, mode, bps)
-        payer_id = str(_el("#exp-paid-by").value)
-        payer_name = _display_name(payer_id)
+        preview.classList.remove("is-muted")
         if owed == 0:
-            preview.textContent = "Personal expense (0.00 balance impact)."
+            preview.textContent = "Personal expense · 0.00 balance impact"
+        elif i_paid:
+            preview.textContent = f"{partner_label} owes you {core.format_money(owed, ccy)}"
         else:
-            preview.textContent = f"Other person owes {payer_name} {core.format_money(owed, ccy)}."
+            preview.textContent = f"You owe {payer_label} {core.format_money(owed, ccy)}"
     except ValueError:
-        preview.textContent = ""
+        preview.classList.add("is-muted")
+        preview.textContent = "Enter an amount to preview split"
 
 
 def _render_form_tags() -> None:
@@ -466,6 +642,8 @@ def _render_form_tags() -> None:
             rm = document.createElement("span")
             rm.className = "chip-remove"
             rm.setAttribute("data-remove-tag", tag)
+            rm.setAttribute("role", "button")
+            rm.setAttribute("aria-label", f"Remove tag {tag}")
             rm.textContent = "×"
             chip.appendChild(rm)
         sel_el.appendChild(chip)
@@ -484,39 +662,60 @@ def _render_form_tags() -> None:
 
 def _populate_payer_select(selected_id: str) -> None:
     sel = _el("#exp-paid-by")
+    pills = _el("#payer-pills")
     sel.innerHTML = ""
-    # Put current user first, partner second
+    pills.innerHTML = ""
+
     ordered = []
     if current_user and current_user.id in profiles_by_id:
         ordered.append(profiles_by_id[current_user.id])
     for pid, prof in profiles_by_id.items():
         if not current_user or pid != current_user.id:
             ordered.append(prof)
+
+    if not ordered and current_user:
+        ordered.append(_my_profile())
+
+    effective_id = selected_id or (str(ordered[0]["id"]) if ordered else "")
+
     for prof in ordered:
+        pid = str(prof["id"])
+        is_me = bool(current_user and pid == current_user.id)
+        full_name = str(prof.get("display_name") or prof.get("email") or "User")
+
         opt = document.createElement("option")
-        opt.value = str(prof["id"])
-        label = str(prof.get("display_name") or prof.get("email"))
-        if current_user and prof["id"] == current_user.id:
-            label = f"{label} (You)"
-        opt.textContent = label
-        if str(prof["id"]) == selected_id:
+        opt.value = pid
+        opt.textContent = f"{full_name} (You)" if is_me else full_name
+        if pid == effective_id:
             opt.selected = True
         sel.appendChild(opt)
+
+        pill = document.createElement("button")
+        pill.type = "button"
+        pill.className = "seg-btn" + (" is-active" if pid == effective_id else "")
+        pill.setAttribute("data-payer-id", pid)
+        pill.setAttribute("aria-pressed", "true" if pid == effective_id else "false")
+        pill.textContent = "You" if is_me else full_name
+        pills.appendChild(pill)
 
 
 def _open_expense_form(expense: dict | None, back_to: str = "expenses") -> None:
     global editing_expense_id, editing_is_settlement, form_tags, return_screen
 
     return_screen = back_to
-    err_el = _el("#form-error")
-    err_el.setAttribute("hidden", "")
+    _clear_form_error()
     _el("#exp-tag-input").value = ""
+    settle_banner = _el("#form-settlement-banner")
+    delete_wrap = _el("#form-delete-wrap")
+    delete_btn = _el("#form-delete-btn")
+    save_btn = _el("#form-save-btn")
 
     if expense is None:
         editing_expense_id = None
         editing_is_settlement = False
         form_tags = []
         _el("#form-title").textContent = "Add expense"
+        save_btn.textContent = "Save expense"
         _el("#exp-title").value = ""
         _el("#exp-amount").value = ""
         _populate_currency_select(_el("#exp-currency"), _default_expense_currency())
@@ -525,7 +724,9 @@ def _open_expense_form(expense: dict | None, back_to: str = "expenses") -> None:
         _set_split_mode_radio("equal")
         _el("#exp-custom-pct").value = "50"
         _el("#split-fieldset").disabled = False
-        _el("#form-delete-btn").setAttribute("hidden", "")
+        settle_banner.setAttribute("hidden", "")
+        delete_wrap.setAttribute("hidden", "")
+        delete_btn.setAttribute("hidden", "")
     else:
         editing_expense_id = str(expense["id"])
         editing_is_settlement = bool(expense.get("is_settlement")) or (
@@ -537,6 +738,7 @@ def _open_expense_form(expense: dict | None, back_to: str = "expenses") -> None:
 
         title_label = "Edit settlement" if editing_is_settlement else "Edit expense"
         _el("#form-title").textContent = title_label
+        save_btn.textContent = "Save changes"
         _el("#exp-title").value = str(expense["title"])
         _el("#exp-amount").value = core.format_cents(int(expense["amount_cents"]))
         _populate_currency_select(_el("#exp-currency"), str(expense["currency"]))
@@ -549,7 +751,12 @@ def _open_expense_form(expense: dict | None, back_to: str = "expenses") -> None:
             int(expense.get("other_share_bps", 5000))
         )
         _el("#split-fieldset").disabled = editing_is_settlement
-        _el("#form-delete-btn").removeAttribute("hidden")
+        if editing_is_settlement:
+            settle_banner.removeAttribute("hidden")
+        else:
+            settle_banner.setAttribute("hidden", "")
+        delete_wrap.removeAttribute("hidden")
+        delete_btn.removeAttribute("hidden")
 
     _render_form_tags()
     _update_split_ui()
@@ -600,20 +807,30 @@ def _open_settle_dialog() -> None:
         row = document.createElement("label")
         row.className = "settle-item"
 
+        left = document.createElement("span")
+        left.className = "settle-item-left"
+
         cb = document.createElement("input")
         cb.type = "checkbox"
         cb.name = "settle_currency"
         cb.value = ccy
         cb.checked = True
-        row.appendChild(cb)
+        left.appendChild(cb)
 
-        span = document.createElement("span")
-        amt = core.format_money(abs(net), ccy)
+        direction = document.createElement("span")
+        direction.className = "settle-direction"
         if net < 0:
-            span.textContent = f"You pay {partner_name} {amt}"
+            direction.textContent = f"You pay {partner_name}"
         else:
-            span.textContent = f"{partner_name} pays You {amt}"
-        row.appendChild(span)
+            direction.textContent = f"{partner_name} pays you"
+        left.appendChild(direction)
+
+        amt_el = document.createElement("span")
+        amt_el.className = "settle-amount " + ("amount-neg" if net < 0 else "amount-pos")
+        amt_el.textContent = core.format_money(abs(net), ccy)
+
+        row.appendChild(left)
+        row.appendChild(amt_el)
         container.appendChild(row)
 
     _el("#settle-dialog").showModal()
@@ -622,6 +839,35 @@ def _open_settle_dialog() -> None:
 # ---------------------------------------------------------------------------
 # Analytics Screen
 # ---------------------------------------------------------------------------
+def _preset_bounds(preset: str, today: str) -> tuple[str, str]:
+    y, m, _ = core.parse_iso_date(today)
+    if preset == "this_month":
+        return core.month_bounds(y, m)
+    if preset == "last_month":
+        ly, lm = core.add_months_ym(y, m, -1)
+        return core.month_bounds(ly, lm)
+    if preset == "last_3m":
+        sy, sm = core.add_months_ym(y, m, -2)
+        start, _ = core.month_bounds(sy, sm)
+        return start, today
+    return "", ""
+
+
+def _sync_analytics_preset_pills() -> None:
+    cur_from = str(_el("#analytics-from").value)
+    cur_to = str(_el("#analytics-to").value)
+    today = _today_iso()
+    buttons = document.querySelectorAll("[data-preset]")
+    for i in range(int(buttons.length)):
+        btn = buttons.item(i)
+        preset = str(btn.getAttribute("data-preset"))
+        p_from, p_to = _preset_bounds(preset, today)
+        if cur_from == p_from and cur_to == p_to:
+            btn.classList.add("active")
+        else:
+            btn.classList.remove("active")
+
+
 def _render_analytics_tag_picker() -> None:
     picker = _el("#analytics-tags-picker")
     picker.innerHTML = ""
@@ -651,9 +897,27 @@ def _set_analytics_tag_mode(mode: str) -> None:
     for i in range(int(radios.length)):
         r = radios.item(i)
         r.checked = str(r.value) == mode
+    _sync_segmented_radios("analytics_tag_mode")
+
+
+def _build_kpi_tile(label_text: str, value_text: str, accent: bool = False):
+    tile = document.createElement("div")
+    tile.className = "kpi-tile" + (" is-accent" if accent else "")
+    lbl = document.createElement("span")
+    lbl.className = "kpi-label"
+    lbl.textContent = label_text
+    val = document.createElement("span")
+    val.className = "kpi-value"
+    val.textContent = value_text
+    tile.appendChild(lbl)
+    tile.appendChild(val)
+    return tile
 
 
 async def _run_analytics() -> None:
+    _sync_analytics_preset_pills()
+    _sync_segmented_radios("analytics_tag_mode")
+
     date_from = str(_el("#analytics-from").value)
     date_to = str(_el("#analytics-to").value)
     mode = _analytics_tag_mode()
@@ -675,12 +939,18 @@ async def _run_analytics() -> None:
         _set_app_error(f"Analytics query failed: {exc}")
         return
 
+    count_badge = _el("#analytics-count-badge")
+    count_badge.textContent = "1 entry" if len(rows) == 1 else f"{len(rows)} entries"
+
     summary = core.summarize_analytics(rows, current_user.id)
+    kpis_el = _el("#analytics-kpis")
     summary_el = _el("#analytics-summary")
     cons_el = _el("#analytics-consolidated")
+    kpis_el.innerHTML = ""
     summary_el.innerHTML = ""
 
     if not summary:
+        kpis_el.setAttribute("hidden", "")
         p = document.createElement("p")
         p.className = "muted-label"
         p.textContent = "No matching expenses."
@@ -688,30 +958,65 @@ async def _run_analytics() -> None:
         cons_el.textContent = ""
     else:
         table = document.createElement("table")
-        table.innerHTML = (
-            "<thead><tr><th>Currency</th><th>Count</th>"
-            "<th>Total spend</th><th>Your share</th></tr></thead><tbody></tbody>"
-        )
-        tbody = table.querySelector("tbody")
+        table.className = "summary-table"
+        thead = document.createElement("thead")
+        head_tr = document.createElement("tr")
+        for idx, col_title in enumerate(("Currency", "Count", "Total spend", "Your share")):
+            th = document.createElement("th")
+            if idx > 0:
+                th.className = "num-col"
+            th.textContent = col_title
+            head_tr.appendChild(th)
+        thead.appendChild(head_tr)
+        table.appendChild(thead)
+
+        tbody = document.createElement("tbody")
         total_pairs = []
         share_pairs = []
         for row in summary:
             tr = document.createElement("tr")
-            tr.innerHTML = (
-                f"<td><strong>{row['currency']}</strong></td>"
-                f"<td>{row['count']}</td>"
-                f"<td>{core.format_money(row['total_cents'], row['currency'])}</td>"
-                f"<td>{core.format_money(row['your_share_cents'], row['currency'])}</td>"
-            )
+
+            td_ccy = document.createElement("td")
+            strong = document.createElement("strong")
+            strong.textContent = str(row["currency"])
+            td_ccy.appendChild(strong)
+            tr.appendChild(td_ccy)
+
+            td_cnt = document.createElement("td")
+            td_cnt.className = "num-col"
+            td_cnt.textContent = str(row["count"])
+            tr.appendChild(td_cnt)
+
+            td_tot = document.createElement("td")
+            td_tot.className = "num-col"
+            td_tot.textContent = core.format_money(row["total_cents"], row["currency"])
+            tr.appendChild(td_tot)
+
+            td_shr = document.createElement("td")
+            td_shr.className = "num-col"
+            td_shr.textContent = core.format_money(row["your_share_cents"], row["currency"])
+            tr.appendChild(td_shr)
+
             tbody.appendChild(tr)
             total_pairs.append((row["currency"], int(row["total_cents"])))
             share_pairs.append((row["currency"], int(row["your_share_cents"])))
+        table.appendChild(tbody)
         summary_el.appendChild(table)
 
         base = _base_currency()
         tot_base, missing = core.consolidate_amounts(total_pairs, base, fx_rates)
         shr_base, _ = core.consolidate_amounts(share_pairs, base, fx_rates)
         if not missing:
+            kpis_el.appendChild(
+                _build_kpi_tile(f"Total spend ({base})", core.format_money(tot_base, base))
+            )
+            kpis_el.appendChild(
+                _build_kpi_tile(
+                    f"Your share ({base})", core.format_money(shr_base, base), accent=True
+                )
+            )
+            kpis_el.removeAttribute("hidden")
+
             label = (
                 f"Consolidated ({base}): Total {core.format_money(tot_base, base)} · "
                 f"Your share {core.format_money(shr_base, base)}"
@@ -720,6 +1025,7 @@ async def _run_analytics() -> None:
                 label += f" (ECB {fx_date})"
             cons_el.textContent = label
         else:
+            kpis_el.setAttribute("hidden", "")
             missing_str = ", ".join(missing)
             cons_el.textContent = f"Consolidated {base} unavailable (missing FX: {missing_str})"
 
@@ -735,11 +1041,27 @@ async def _run_analytics() -> None:
 # ---------------------------------------------------------------------------
 def _render_settings() -> None:
     prof = _my_profile()
-    _el("#user-email").textContent = str(prof.get("email") or current_user.email)
-    _el("#user-display-name").textContent = str(prof.get("display_name") or "—")
+    email = str(prof.get("email") or (current_user.email if current_user else "—"))
+    display_name = str(prof.get("display_name") or "—")
+    _el("#user-email").textContent = email
+    _el("#user-display-name").textContent = display_name
+    _el("#user-avatar").textContent = core.extract_initials(
+        display_name if display_name != "—" else email
+    )
     _el("#backend-mode").textContent = active_backend.mode
-    _el("#runtime-info").textContent = f"MicroPython {sys.version.split()[0]}"
+    _el("#runtime-info").textContent = f"Splitdumb · MicroPython {sys.version.split()[0]}"
     _populate_currency_select(_el("#settings-base-currency"), _base_currency())
+    _render_header_user()
+
+    fx_note = _el("#settings-fx-note")
+    if fx_date:
+        fx_note.textContent = (
+            f"Ledger balances stay exact per currency; summaries use ECB rates ({fx_date})."
+        )
+    else:
+        fx_note.textContent = (
+            "Ledger balances stay exact per currency; consolidated totals use ECB daily rates."
+        )
 
     switcher = _el("#local-user-switcher")
     signout_btn = _el("#signout-btn")
@@ -767,19 +1089,24 @@ def _render_settings() -> None:
 def _clear_loading_spinners_on_error() -> None:
     lines_el = _el("#balance-lines")
     if not backend._is_nullish(lines_el.querySelector("[aria-busy]")):
-        lines_el.innerHTML = '<span class="muted-label">Balance unavailable</span>'
+        lines_el.innerHTML = ""
+        span = document.createElement("span")
+        span.className = "muted-label"
+        span.textContent = "Balance unavailable"
+        lines_el.appendChild(span)
     list_el = _el("#expenses-list")
     if not feed_expenses and not str(list_el.innerHTML).strip():
         _render_expense_list(
             "#expenses-list",
             [],
-            "Could not load expenses. Tap Expenses above to retry.",
+            "Could not load expenses. Tap Expenses to retry.",
         )
 
 
 async def _enter_signed_in(user: backend.User) -> None:
     global current_user
     current_user = user
+    _render_header_user()
     _show_top_view("app-view")
     _show_screen("expenses")
     try:
@@ -865,6 +1192,7 @@ async def on_nav_analytics(event) -> None:
 
 
 @when("click", "#nav-settings")
+@when("click", "#header-user-pill")
 def on_nav_settings(event) -> None:
     event.preventDefault()
     _render_settings()
@@ -907,6 +1235,17 @@ async def on_click_analytics_expense(event) -> None:
             _open_expense_form(exp, back_to="analytics")
     except Exception as exc:
         _set_app_error(f"Could not open expense: {exc}")
+
+
+@when("click", "#payer-pills")
+def on_payer_pill_click(event) -> None:
+    btn = _closest(event, "[data-payer-id]")
+    if btn is None:
+        return
+    payer_id = str(btn.getAttribute("data-payer-id"))
+    _el("#exp-paid-by").value = payer_id
+    _clear_form_error()
+    _update_split_ui()
 
 
 @when("change", "#expense-form")
@@ -990,6 +1329,7 @@ async def on_expense_save(event) -> None:
     btn = _el("#form-save-btn")
     btn.disabled = True
     btn.setAttribute("aria-busy", "true")
+    was_edit = editing_expense_id is not None
     try:
         title = str(_el("#exp-title").value).strip()
         if not title:
@@ -1037,6 +1377,7 @@ async def on_expense_save(event) -> None:
         if return_screen == "analytics":
             _render_analytics_tag_picker()
             await _run_analytics()
+        _show_toast("Changes saved" if was_edit else "Expense added")
     except Exception as exc:
         err_el.textContent = str(exc)
         err_el.removeAttribute("hidden")
@@ -1061,6 +1402,7 @@ async def on_expense_delete(event) -> None:
         if return_screen == "analytics":
             _render_analytics_tag_picker()
             await _run_analytics()
+        _show_toast("Entry deleted")
     except Exception as exc:
         err_el = _el("#form-error")
         err_el.textContent = f"Delete failed: {exc}"
@@ -1078,6 +1420,12 @@ def on_open_settle(event) -> None:
 @when("click", "#settle-cancel-btn")
 def on_settle_cancel(event) -> None:
     _el("#settle-dialog").close()
+
+
+@when("click", "#settle-dialog")
+def on_settle_backdrop_click(event) -> None:
+    if _closest(event, ".settle-modal-card") is None:
+        _el("#settle-dialog").close()
 
 
 @when("click", "#settle-confirm-btn")
@@ -1111,6 +1459,8 @@ async def on_settle_confirm(event) -> None:
             await active_backend.create_expenses(entries, created_by=current_user.id)
         _el("#settle-dialog").close()
         await _refresh_home()
+        settled_ccys = ", ".join(selected)
+        _show_toast(f"Settled {settled_ccys}")
     except Exception as exc:
         err_el.textContent = f"Settlement failed: {exc}"
         err_el.removeAttribute("hidden")
@@ -1139,21 +1489,15 @@ async def on_analytics_preset_click(event) -> None:
     if btn is None:
         return
     preset = str(btn.getAttribute("data-preset"))
-    today = _today_iso()
-    y, m, _ = core.parse_iso_date(today)
-    if preset == "this_month":
-        start, end = core.month_bounds(y, m)
-    elif preset == "last_month":
-        ly, lm = core.add_months_ym(y, m, -1)
-        start, end = core.month_bounds(ly, lm)
-    elif preset == "last_3m":
-        sy, sm = core.add_months_ym(y, m, -2)
-        start, _ = core.month_bounds(sy, sm)
-        end = today
-    else:
-        start, end = "", ""
+    start, end = _preset_bounds(preset, _today_iso())
     _el("#analytics-from").value = start
     _el("#analytics-to").value = end
+    await _run_analytics()
+
+
+@when("change", "#analytics-from")
+@when("change", "#analytics-to")
+async def on_analytics_date_change(event) -> None:
     await _run_analytics()
 
 
@@ -1186,6 +1530,8 @@ async def on_base_currency_change(event) -> None:
             profiles_by_id[current_user.id]["base_currency"] = new_base
         await _refresh_fx()
         _render_balances()
+        _render_settings()
+        _show_toast(f"Base currency set to {new_base}")
     except Exception as exc:
         _set_app_error(f"Could not save base currency: {exc}")
 
@@ -1196,6 +1542,7 @@ async def on_local_user_change(event) -> None:
         selected_id = str(_el("#local-user-select").value)
         user = active_backend.switch_user(selected_id)
         await _enter_signed_in(user)
+        _show_toast(f"Acting as {_my_profile().get('display_name') or user.email}")
 
 
 @when("click", "#signout-btn")

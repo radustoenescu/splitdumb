@@ -13,9 +13,10 @@
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />
     <meta name="apple-mobile-web-app-title" content="Splitdumb" />
-    <meta name="theme-color" content="#0172ad" />
+    <meta name="theme-color" content="#f8fafc" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#0f172a" media="(prefers-color-scheme: dark)" />
 
-    <!-- Pico.css (classless semantic styling) -->
+    <!-- Pico.css (classless semantic foundation) -->
     <link
         rel="stylesheet"
         href="https://cdn.jsdelivr.net/npm/@picocss/pico@2/css/pico.min.css"
@@ -29,37 +30,93 @@
     <link rel="stylesheet" href="https://pyscript.net/releases/2026.7.2/core.css" />
     <script type="module" src="https://pyscript.net/releases/2026.7.2/core.js"></script>
 </head>
-<body>
+<body data-screen="expenses">
     <div id="local-mode-banner" class="local-banner" hidden>
-        <strong>LOCAL DEV MODE</strong> (unauthenticated, localStorage) —
+        <span class="local-dot" aria-hidden="true"></span>
+        <strong>Local Dev</strong> (localStorage) ·
         <a href="./">Switch to Supabase</a>
     </div>
 
-    <header class="container">
-        <nav>
-            <ul>
-                <li><strong>Splitdumb</strong></li>
-            </ul>
-            <ul id="app-nav" hidden>
-                <li><a href="#" id="nav-expenses" class="nav-tab active">Expenses</a></li>
-                <li><a href="#" id="nav-analytics" class="nav-tab">Analytics</a></li>
-                <li><a href="#" id="nav-settings" class="nav-tab">Settings</a></li>
-            </ul>
-            <ul id="boot-status-wrap">
-                <li><small id="runtime-status" aria-busy="true">Loading…</small></li>
-            </ul>
-        </nav>
+    <header class="app-header">
+        <div class="container header-inner">
+            <div class="brand-lockup">
+                <span class="brand-mark" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M12 3v18" />
+                        <path d="M17 7.5c0-1.9-2.2-3.5-5-3.5S7 5.6 7 7.5 9.2 11 12 11s5 1.6 5 3.5S14.8 18 12 18s-5-1.6-5-3.5" />
+                    </svg>
+                </span>
+                <strong class="brand-title">Splitdumb</strong>
+            </div>
+
+            <nav aria-label="Primary">
+                <ul id="app-nav" class="app-nav" hidden>
+                    <li>
+                        <a href="#" id="nav-expenses" class="nav-tab active">
+                            <svg class="nav-icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                <rect x="3" y="4" width="18" height="16" rx="2.5" />
+                                <path d="M7 9h10" />
+                                <path d="M7 13h6" />
+                            </svg>
+                            <span class="nav-label">Expenses</span>
+                        </a>
+                    </li>
+                    <li>
+                        <a href="#" id="nav-analytics" class="nav-tab">
+                            <svg class="nav-icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                <path d="M4 19h16" />
+                                <path d="M7 15v-4" />
+                                <path d="M12 15V7" />
+                                <path d="M17 15v-6" />
+                            </svg>
+                            <span class="nav-label">Analytics</span>
+                        </a>
+                    </li>
+                    <li>
+                        <a href="#" id="nav-settings" class="nav-tab">
+                            <svg class="nav-icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                <circle cx="12" cy="8" r="3.5" />
+                                <path d="M5.5 19.5a6.5 6.5 0 0 1 13 0" />
+                            </svg>
+                            <span class="nav-label">Settings</span>
+                        </a>
+                    </li>
+                </ul>
+            </nav>
+
+            <div class="header-right">
+                <button type="button" id="header-user-pill" class="user-pill" title="Account settings" hidden>
+                    <span id="header-user-avatar" class="avatar-xs">?</span>
+                    <span id="header-user-name" class="user-pill-name">Me</span>
+                </button>
+                <div id="boot-status-wrap" class="boot-status-wrap">
+                    <small id="runtime-status" aria-busy="true">Loading…</small>
+                </div>
+            </div>
+        </div>
     </header>
 
-    <main class="container">
+    <main class="container app-main">
         <!-- Boot / Session check -->
-        <article id="loading-view">
-            <p aria-busy="true">Starting Python runtime and checking session…</p>
+        <article id="loading-view" class="splash-card">
+            <div class="splash-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M12 3v18" />
+                    <path d="M17 7.5c0-1.9-2.2-3.5-5-3.5S7 5.6 7 7.5 9.2 11 12 11s5 1.6 5 3.5S14.8 18 12 18s-5-1.6-5-3.5" />
+                </svg>
+            </div>
+            <p class="splash-text" aria-busy="true">Starting Splitdumb…</p>
         </article>
 
         <!-- Sign-in view -->
-        <article id="login-view" hidden>
-            <header>
+        <article id="login-view" class="auth-card" hidden>
+            <header class="auth-header">
+                <div class="splash-icon" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M12 3v18" />
+                        <path d="M17 7.5c0-1.9-2.2-3.5-5-3.5S7 5.6 7 7.5 9.2 11 12 11s5 1.6 5 3.5S14.8 18 12 18s-5-1.6-5-3.5" />
+                    </svg>
+                </div>
                 <h1>Sign in</h1>
                 <p>Use your Splitdumb account to continue.</p>
             </header>
@@ -72,6 +129,7 @@
                     type="email"
                     autocomplete="username"
                     placeholder="you@example.com"
+                    enterkeyhint="next"
                     required
                 />
 
@@ -82,155 +140,195 @@
                     type="password"
                     autocomplete="current-password"
                     placeholder="Password"
+                    enterkeyhint="go"
                     required
                 />
 
-                <p id="login-error" class="error-text" role="alert" hidden></p>
-                <button type="submit" id="login-btn">Sign in</button>
+                <p id="login-error" class="error-banner" role="alert" hidden></p>
+                <button type="submit" id="login-btn" class="btn-block">Sign in</button>
             </form>
         </article>
 
         <!-- Authenticated App Shell -->
         <div id="app-view" hidden>
-            <p id="app-error" class="error-text" role="alert" hidden></p>
+            <p id="app-error" class="error-banner" role="alert" hidden></p>
 
             <!-- 1. EXPENSES SCREEN -->
-            <section id="expenses-screen">
-                <article class="balance-card">
-                    <div class="balance-header">
-                        <div>
-                            <small class="muted-label">Current balance</small>
-                            <div id="balance-lines" class="balance-lines">
-                                <span aria-busy="true">Loading balances…</span>
-                            </div>
-                            <small id="balance-consolidated" class="muted-label" hidden></small>
-                        </div>
-                        <div class="balance-actions">
-                            <button type="button" id="open-add-btn">+ Add</button>
-                            <button type="button" id="open-settle-btn" class="secondary outline" disabled>
-                                Settle
-                            </button>
-                        </div>
+            <section id="expenses-screen" class="screen-pane">
+                <article id="balance-card" class="balance-card" data-state="loading">
+                    <div class="balance-top">
+                        <span class="eyebrow-label">Current balance</span>
+                        <span id="balance-badge" class="status-pill" hidden></span>
+                    </div>
+
+                    <div id="balance-lines" class="balance-lines">
+                        <span class="muted-inline" aria-busy="true">Loading balances…</span>
+                    </div>
+
+                    <div id="balance-consolidated" class="balance-consolidated" hidden></div>
+
+                    <div class="balance-actions">
+                        <button type="button" id="open-add-btn" class="btn-add-primary">
+                            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true">
+                                <path d="M12 5v14M5 12h14" />
+                            </svg>
+                            <span>Add expense</span>
+                        </button>
+                        <button type="button" id="open-settle-btn" class="secondary outline btn-settle" disabled>
+                            Settle up
+                        </button>
                     </div>
                 </article>
 
                 <div id="expenses-list" class="expense-list"></div>
 
                 <div class="pagination-row">
-                    <button type="button" id="load-older-btn" class="secondary outline" hidden>
+                    <button type="button" id="load-older-btn" class="secondary outline btn-load-older" hidden>
                         Load older (previous month)
                     </button>
-                    <small id="feed-end-label" class="muted-label" hidden>
-                        No older expenses.
+                    <small id="feed-end-label" class="muted-label feed-end" hidden>
+                        You've reached the beginning
                     </small>
                 </div>
             </section>
 
             <!-- 2. ADD / EDIT EXPENSE SCREEN -->
-            <section id="expense-form-screen" hidden>
-                <article>
+            <section id="expense-form-screen" class="screen-pane" hidden>
+                <article class="form-card">
                     <header class="form-header">
-                        <h2 id="form-title">Add expense</h2>
-                        <button type="button" id="form-cancel-top-btn" class="secondary outline small-btn">
-                            Back
+                        <button type="button" id="form-cancel-top-btn" class="ghost-back-btn">
+                            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                <path d="M15 18l-6-6 6-6" />
+                            </svg>
+                            <span>Back</span>
                         </button>
+                        <h2 id="form-title">Add expense</h2>
+                        <span class="form-header-spacer" aria-hidden="true"></span>
                     </header>
 
-                    <form id="expense-form">
-                        <label for="exp-title">Description</label>
-                        <input
-                            id="exp-title"
-                            type="text"
-                            placeholder="Groceries, dinner, flights…"
-                            required
-                        />
+                    <div id="form-settlement-banner" class="settlement-banner" hidden>
+                        Settlement entry · split is locked to 100%.
+                    </div>
 
-                        <div class="grid">
-                            <div>
+                    <form id="expense-form">
+                        <div class="field-block">
+                            <label for="exp-title">Description</label>
+                            <input
+                                id="exp-title"
+                                type="text"
+                                placeholder="Groceries, dinner, flights…"
+                                enterkeyhint="next"
+                                required
+                            />
+                        </div>
+
+                        <div class="form-row-amount">
+                            <div class="field-block">
                                 <label for="exp-amount">Amount</label>
                                 <input
                                     id="exp-amount"
+                                    class="amount-input"
                                     type="text"
                                     inputmode="decimal"
                                     placeholder="0.00"
+                                    enterkeyhint="done"
                                     required
                                 />
                             </div>
-                            <div>
+                            <div class="field-block">
                                 <label for="exp-currency">Currency</label>
-                                <select id="exp-currency"></select>
+                                <select id="exp-currency" class="currency-select"></select>
                             </div>
                         </div>
 
-                        <div class="grid">
-                            <div>
+                        <div class="form-row-two">
+                            <div class="field-block">
                                 <label for="exp-date">Date</label>
                                 <input id="exp-date" type="date" required />
                             </div>
-                            <div>
-                                <label for="exp-paid-by">Paid by</label>
-                                <select id="exp-paid-by"></select>
+                            <div class="field-block">
+                                <span id="paid-by-label" class="field-label">Paid by</span>
+                                <div
+                                    id="payer-pills"
+                                    class="segmented-control"
+                                    role="group"
+                                    aria-labelledby="paid-by-label"
+                                ></div>
+                                <select id="exp-paid-by" aria-label="Paid by" hidden></select>
                             </div>
                         </div>
 
-                        <fieldset id="split-fieldset">
+                        <fieldset id="split-fieldset" class="split-box">
                             <legend>Split</legend>
-                            <div class="split-options">
-                                <label>
+                            <div class="segmented-control split-options">
+                                <label class="seg-btn is-active">
                                     <input type="radio" name="split_mode" value="equal" checked />
-                                    50 / 50
+                                    <span>50 / 50</span>
                                 </label>
-                                <label>
+                                <label class="seg-btn">
                                     <input type="radio" name="split_mode" value="full" />
-                                    Payer owed full (100%)
+                                    <span>Full 100%</span>
                                 </label>
-                                <label>
+                                <label class="seg-btn">
                                     <input type="radio" name="split_mode" value="custom" />
-                                    Custom %
+                                    <span>Custom %</span>
                                 </label>
                             </div>
 
-                            <div id="custom-pct-wrap" hidden>
-                                <label for="exp-custom-pct">
+                            <div id="custom-pct-wrap" class="custom-pct-wrap" hidden>
+                                <label for="exp-custom-pct" id="custom-pct-label">
                                     Other person's share (%)
                                 </label>
-                                <input
-                                    id="exp-custom-pct"
-                                    type="text"
-                                    inputmode="decimal"
-                                    value="50"
-                                    placeholder="0–100"
-                                />
+                                <div class="pct-input-row">
+                                    <input
+                                        id="exp-custom-pct"
+                                        type="text"
+                                        inputmode="decimal"
+                                        value="50"
+                                        placeholder="0–100"
+                                    />
+                                    <span class="pct-unit" aria-hidden="true">%</span>
+                                </div>
                             </div>
-                            <small id="split-preview" class="muted-label"></small>
+
+                            <div id="split-preview" class="split-preview"></div>
                         </fieldset>
 
                         <div class="tags-section">
-                            <label for="exp-tag-input">Tags</label>
+                            <label for="exp-tag-input">
+                                Tags <span class="label-hint">(optional)</span>
+                            </label>
                             <div id="form-tags-selected" class="chip-list"></div>
-                            <div role="group">
+                            <div class="tag-input-row">
                                 <input
                                     id="exp-tag-input"
                                     type="text"
-                                    placeholder="Add tag (e.g. food, rent, trip)"
+                                    placeholder="Add tag (e.g. food, trip)"
                                     autocomplete="off"
+                                    autocapitalize="none"
+                                    enterkeyhint="done"
                                 />
-                                <button type="button" id="exp-add-tag-btn" class="secondary">
+                                <button type="button" id="exp-add-tag-btn" class="secondary outline tag-add-btn">
                                     Add
                                 </button>
                             </div>
                             <div id="form-tags-suggestions" class="chip-list suggestions"></div>
                         </div>
 
-                        <p id="form-error" class="error-text" role="alert" hidden></p>
+                        <p id="form-error" class="error-banner" role="alert" hidden></p>
 
-                        <div class="actions-row">
-                            <button type="submit" id="form-save-btn">Save</button>
+                        <div class="form-actions">
+                            <button type="submit" id="form-save-btn" class="btn-save-primary">
+                                Save expense
+                            </button>
                             <button type="button" id="form-cancel-btn" class="secondary outline">
                                 Cancel
                             </button>
-                            <button type="button" id="form-delete-btn" class="contrast outline" hidden>
-                                Delete
+                        </div>
+
+                        <div id="form-delete-wrap" class="form-danger-zone" hidden>
+                            <button type="button" id="form-delete-btn" class="btn-danger-outline" hidden>
+                                Delete entry
                             </button>
                         </div>
                     </form>
@@ -238,33 +336,33 @@
             </section>
 
             <!-- 3. ANALYTICS SCREEN -->
-            <section id="analytics-screen" hidden>
-                <article>
-                    <header>
+            <section id="analytics-screen" class="screen-pane" hidden>
+                <article class="filter-card">
+                    <header class="section-card-header">
                         <h2>Analytics</h2>
                     </header>
 
-                    <div class="preset-row">
-                        <button type="button" class="secondary outline small-btn" data-preset="this_month">
+                    <div class="preset-row" role="group" aria-label="Date range presets">
+                        <button type="button" class="preset-pill" data-preset="this_month">
                             This month
                         </button>
-                        <button type="button" class="secondary outline small-btn" data-preset="last_month">
+                        <button type="button" class="preset-pill" data-preset="last_month">
                             Last month
                         </button>
-                        <button type="button" class="secondary outline small-btn" data-preset="last_3m">
+                        <button type="button" class="preset-pill" data-preset="last_3m">
                             Last 3 months
                         </button>
-                        <button type="button" class="secondary outline small-btn" data-preset="all">
+                        <button type="button" class="preset-pill active" data-preset="all">
                             All time
                         </button>
                     </div>
 
-                    <div class="grid">
-                        <div>
+                    <div class="form-row-two">
+                        <div class="field-block">
                             <label for="analytics-from">From</label>
                             <input id="analytics-from" type="date" />
                         </div>
-                        <div>
+                        <div class="field-block">
                             <label for="analytics-to">To</label>
                             <input id="analytics-to" type="date" />
                         </div>
@@ -272,70 +370,87 @@
 
                     <div class="analytics-tag-header">
                         <span class="field-label">Filter by tags</span>
-                        <div class="tag-mode-toggle">
-                            <label>
+                        <div class="segmented-control segmented-sm tag-mode-toggle" role="group" aria-label="Tag match mode">
+                            <label class="seg-btn is-active">
                                 <input type="radio" name="analytics_tag_mode" value="and" checked />
-                                AND
+                                <span>AND</span>
                             </label>
-                            <label>
+                            <label class="seg-btn">
                                 <input type="radio" name="analytics_tag_mode" value="or" />
-                                OR
+                                <span>OR</span>
                             </label>
                         </div>
                     </div>
+
                     <div id="analytics-tags-picker" class="chip-list"></div>
-                    <small id="analytics-settlement-note" class="muted-label">
-                        Settlements are excluded by default unless you select the <code>settlement</code> tag.
+
+                    <small id="analytics-settlement-note" class="muted-label note-caption">
+                        Settlements are excluded unless you select <code>#settlement</code>.
                     </small>
 
-                    <div class="actions-row" style="margin-top: 0.75rem;">
-                        <button type="button" id="analytics-apply-btn">Apply filters</button>
+                    <div class="filter-actions">
+                        <button type="button" id="analytics-apply-btn" class="btn-apply">
+                            Apply filters
+                        </button>
                         <button type="button" id="analytics-clear-btn" class="secondary outline">
                             Reset
                         </button>
                     </div>
                 </article>
 
-                <article id="analytics-summary-card">
-                    <header><strong>Summary</strong></header>
-                    <div id="analytics-summary"></div>
-                    <small id="analytics-consolidated" class="muted-label"></small>
+                <article id="analytics-summary-card" class="summary-card">
+                    <header class="section-card-header">
+                        <strong>Summary</strong>
+                        <span id="analytics-count-badge" class="count-pill"></span>
+                    </header>
+                    <div id="analytics-kpis" class="kpi-grid" hidden></div>
+                    <div id="analytics-summary" class="table-wrap"></div>
+                    <small id="analytics-consolidated" class="muted-label fx-caption"></small>
                 </article>
 
                 <div id="analytics-list" class="expense-list"></div>
             </section>
 
             <!-- 4. SETTINGS SCREEN -->
-            <section id="settings-screen" hidden>
-                <article>
-                    <header>
+            <section id="settings-screen" class="screen-pane" hidden>
+                <article class="settings-card">
+                    <header class="section-card-header">
                         <h2>Settings</h2>
                     </header>
 
-                    <dl class="session-details">
-                        <dt>Account</dt>
-                        <dd id="user-email">—</dd>
-                        <dt>Display name</dt>
-                        <dd id="user-display-name">—</dd>
-                        <dt>Backend</dt>
-                        <dd id="backend-mode">—</dd>
-                    </dl>
+                    <div class="profile-banner">
+                        <div id="user-avatar" class="avatar-lg" aria-hidden="true">?</div>
+                        <div class="profile-meta">
+                            <div class="profile-name-row">
+                                <strong id="user-display-name">—</strong>
+                                <span id="backend-mode" class="mode-badge">—</span>
+                            </div>
+                            <div id="user-email" class="profile-email">—</div>
+                        </div>
+                    </div>
 
-                    <label for="settings-base-currency">Base currency (for summaries &amp; analytics)</label>
-                    <select id="settings-base-currency"></select>
+                    <div class="settings-group">
+                        <label for="settings-base-currency">
+                            Base currency (for summaries &amp; analytics)
+                        </label>
+                        <select id="settings-base-currency"></select>
+                        <small id="settings-fx-note" class="muted-label note-caption">
+                            Ledger balances stay exact per currency; consolidated totals use ECB daily rates.
+                        </small>
+                    </div>
 
-                    <div id="local-user-switcher" hidden>
+                    <div id="local-user-switcher" class="settings-group" hidden>
                         <label for="local-user-select">Act as local user</label>
                         <select id="local-user-select"></select>
                     </div>
 
-                    <div class="actions-row">
-                        <button type="button" id="signout-btn" class="secondary outline">
+                    <div class="settings-actions">
+                        <button type="button" id="signout-btn" class="secondary outline btn-signout">
                             Sign out
                         </button>
                     </div>
 
-                    <footer>
+                    <footer class="settings-footer">
                         <small id="runtime-info"></small>
                     </footer>
                 </article>
@@ -344,15 +459,15 @@
     </main>
 
     <!-- Multi-currency Settle Confirmation Modal -->
-    <dialog id="settle-dialog">
-        <article>
-            <header>
+    <dialog id="settle-dialog" class="settle-dialog">
+        <article class="settle-modal-card">
+            <header class="settle-modal-header">
                 <h3>Settle balances</h3>
-                <p>Select one or more currencies to settle:</p>
+                <p>Select one or more currencies to record as settled:</p>
             </header>
-            <div id="settle-options"></div>
-            <p id="settle-error" class="error-text" role="alert" hidden></p>
-            <footer>
+            <div id="settle-options" class="settle-options"></div>
+            <p id="settle-error" class="error-banner" role="alert" hidden></p>
+            <footer class="settle-modal-footer">
                 <button type="button" id="settle-cancel-btn" class="secondary outline">
                     Cancel
                 </button>
@@ -360,6 +475,9 @@
             </footer>
         </article>
     </dialog>
+
+    <!-- Non-blocking confirmation toast -->
+    <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
     <script type="mpy" src="./app.py" config="./pyscript.json"></script>
 </body>

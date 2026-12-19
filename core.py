@@ -8,6 +8,36 @@ SETTLEMENT_TAG = "settlement"
 SPLIT_MODES = ("equal", "full", "custom")
 _ALLOWED_TAG_CHARS = set("abcdefghijklmnopqrstuvwxyz0123456789_@-")
 _DAYS_IN_MONTH = (0, 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31)
+_MONTH_SHORT = (
+    "",
+    "Jan",
+    "Feb",
+    "Mar",
+    "Apr",
+    "May",
+    "Jun",
+    "Jul",
+    "Aug",
+    "Sep",
+    "Oct",
+    "Nov",
+    "Dec",
+)
+_MONTH_LONG = (
+    "",
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+)
 
 
 def greet(name: str) -> str:
@@ -370,3 +400,45 @@ def subtract_days_iso(date_str: str, days: int) -> str:
             year, month = add_months_ym(year, month, -1)
             day = days_in_month(year, month)
     return format_iso_date(year, month, day)
+
+
+def format_date_parts(date_str: str) -> tuple[str, str, str]:
+    """Return ('19', 'Dec', 'December 2026') for an ISO YYYY-MM-DD date."""
+    year, month, day = parse_iso_date(date_str)
+    return f"{day:02d}", _MONTH_SHORT[month], f"{_MONTH_LONG[month]} {year}"
+
+
+def format_relative_day(date_str: str, today_iso: str) -> str:
+    """Return 'Today', 'Yesterday', '19 Dec', or '19 Dec 2025'."""
+    cleaned = date_str.strip()
+    today = today_iso.strip()
+    if cleaned == today:
+        return "Today"
+    if cleaned == subtract_days_iso(today, 1):
+        return "Yesterday"
+    year, month, day = parse_iso_date(cleaned)
+    ty, _, _ = parse_iso_date(today)
+    if year == ty:
+        return f"{day} {_MONTH_SHORT[month]}"
+    return f"{day} {_MONTH_SHORT[month]} {year}"
+
+
+def extract_initials(label: str) -> str:
+    """Extract 1-2 uppercase initials from a display name or email address."""
+    cleaned = label.strip()
+    if not cleaned or cleaned == "—":
+        return "?"
+    if "@" in cleaned and " " not in cleaned:
+        cleaned = cleaned.split("@", 1)[0].replace(".", " ").replace("_", " ").replace("-", " ")
+    letters: list[str] = []
+    for part in cleaned.split():
+        if part.startswith("(") and part.endswith(")"):
+            continue
+        token = part.strip("()[]{}.,-_")
+        if token:
+            letters.append(token[0].upper())
+    if not letters:
+        return cleaned[0].upper()
+    if len(letters) == 1:
+        return letters[0]
+    return letters[0] + letters[1]

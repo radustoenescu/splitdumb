@@ -183,3 +183,20 @@ def test_fx_conversion_and_date_helpers() -> None:
     assert core.add_months_ym(2026, 1, -1) == (2025, 12)
     assert core.month_bounds(2024, 2) == ("2024-02-01", "2024-02-29")
     assert core.subtract_days_iso("2026-03-05", 10) == "2026-02-23"
+
+
+def test_date_display_and_initials_helpers() -> None:
+    assert core.format_date_parts("2026-12-19") == ("19", "Dec", "December 2026")
+    assert core.format_date_parts("2026-01-05") == ("05", "Jan", "January 2026")
+
+    assert core.format_relative_day("2026-12-19", "2026-12-19") == "Today"
+    assert core.format_relative_day("2026-12-18", "2026-12-19") == "Yesterday"
+    assert core.format_relative_day("2026-03-01", "2026-03-02") == "Yesterday"
+    assert core.format_relative_day("2026-12-05", "2026-12-19") == "5 Dec"
+    assert core.format_relative_day("2025-11-30", "2026-12-19") == "30 Nov 2025"
+
+    assert core.extract_initials("Radu (Local)") == "R"
+    assert core.extract_initials("Radu Stoenescu") == "RS"
+    assert core.extract_initials("roxana.angheloiu@gmail.com") == "RA"
+    assert core.extract_initials("") == "?"
+    assert core.extract_initials("—") == "?"

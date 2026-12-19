@@ -75,8 +75,8 @@ Future changes **will break in the browser** even if `pytest` passes locally if 
    - Always check JS nullable fields with `_is_nullish(val)` (which uses `pyscript.ffi.is_none` instead of calling `.toString()` on JS arrays/objects).
 
 5. **Async tasks & DOM event delegation in `app.py`:**
-   - Keep a global reference to startup coroutines (`init_task = asyncio.create_task(init())`) so MicroPython's GC cannot collect an in-flight task.
-   - For dynamically rendered elements (expense rows, tag chips, date preset buttons), attach a single `@when("click", "#container")` handler and inspect `event.target.closest("[data-...]")`. Do not dynamically register `@when` inside render loops.
+   - Keep a global reference to startup and background UI coroutines (`init_task = asyncio.create_task(init())`, `_toast_task = asyncio.create_task(...)`) so MicroPython's GC cannot collect an in-flight task.
+   - For dynamically rendered elements (expense rows, tag chips, payer pills, date preset buttons), attach a single `@when("click", "#container")` handler and inspect `_closest(event, "[data-...]")`. Do not dynamically register `@when` inside render loops.
 
 ---
 
@@ -190,9 +190,9 @@ uv run python -m http.server 8000
 5. Update **both** `SupabaseBackend` and `LocalBackend` in `backend.py`, and add unit tests in `tests/test_backend.py`.
 
 ### Adding UI Controls or a New Screen
-1. Add semantic HTML in `index.html` (Pico.css styles `<article>`, `<form>`, `<fieldset>`, `<table>`, `<dialog>`, `<button>` automatically).
-2. Register any new top-level screen in `_show_screen()` inside `app.py`.
-3. Use delegated `@when` handlers on static container IDs for dynamic lists/chips.
+1. Add semantic HTML in `index.html` (Pico.css v2 + `style.css` design tokens `--sd-*` support both light and `prefers-color-scheme: dark` automatically; keep `[hidden] { display: none !important; }` intact and keep mobile form inputs `>= 1rem` / `16px` to prevent iOS Safari focus zoom).
+2. Register any new top-level screen in `_show_screen()` inside `app.py` (which sets `body[data-screen="<screen>"]` — used on mobile `<= 640px` to hide the fixed bottom `#app-nav` dock while `data-screen="form"` is active).
+3. Use delegated `@when` handlers on static container IDs for dynamic lists/chips/segmented pills, and use `_show_toast("...")` for non-blocking action confirmations.
 
 ---
 
