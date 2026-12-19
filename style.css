@@ -113,8 +113,8 @@ body {
     background-color: var(--sd-bg);
     color: var(--sd-text);
     min-height: 100dvh;
-    padding-top: env(safe-area-inset-top);
-    padding-bottom: env(safe-area-inset-bottom);
+    padding-left: env(safe-area-inset-left);
+    padding-right: env(safe-area-inset-right);
     -webkit-tap-highlight-color: transparent;
 }
 
@@ -192,15 +192,25 @@ button,
 
 /* --------------------------------------------------------------------------
    Top Header & Responsive Navigation
+   Note: Never apply backdrop-filter/transform/sticky directly on .app-header
+   at <= 640px — in CSS/WebKit, backdrop-filter on an ancestor traps
+   position:fixed descendants (#app-nav) inside the header instead of viewport!
    -------------------------------------------------------------------------- */
 .app-header {
-    position: sticky;
-    top: 0;
-    z-index: 40;
-    background: var(--sd-header-glass);
-    backdrop-filter: blur(14px);
-    -webkit-backdrop-filter: blur(14px);
+    background: var(--sd-surface);
     border-bottom: 1px solid var(--sd-border);
+    padding-top: env(safe-area-inset-top);
+}
+
+@media (min-width: 641px) {
+    .app-header {
+        position: sticky;
+        top: 0;
+        z-index: 40;
+        background: var(--sd-header-glass);
+        backdrop-filter: blur(14px);
+        -webkit-backdrop-filter: blur(14px);
+    }
 }
 
 .header-inner {
@@ -209,7 +219,7 @@ button,
     justify-content: space-between;
     gap: 0.75rem;
     min-height: 3.4rem;
-    padding-block: 0.35rem;
+    padding-block: 0.45rem;
 }
 
 .brand-lockup {
@@ -355,6 +365,14 @@ button,
 
 /* Mobile Frosted-Glass Bottom Tab Bar */
 @media (max-width: 640px) {
+    .app-header {
+        padding-top: calc(0.25rem + env(safe-area-inset-top));
+    }
+
+    .header-right {
+        margin-left: auto;
+    }
+
     .app-main {
         padding-bottom: calc(5.5rem + env(safe-area-inset-bottom));
     }
