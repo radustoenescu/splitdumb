@@ -9,9 +9,22 @@ SUPABASE_PUBLISHABLE_KEY = "sb_publishable_ECdl1wDgk_kaNzJ40TczvQ_2tvMCgd3"
 
 LOCAL_HOSTS = ("localhost", "127.0.0.1")
 
+DEFAULT_BASE_CURRENCY = "EUR"
+COMMON_CURRENCIES = ("EUR", "RON", "USD", "GBP", "CHF", "PLN", "HUF", "CAD", "AUD", "JPY")
+
 LOCAL_MOCK_USERS = (
-    {"id": "local-user-1", "email": "user1@local.dev"},
-    {"id": "local-user-2", "email": "user2@local.dev"},
+    {
+        "id": "00000000-0000-0000-0000-000000000001",
+        "email": "user1@local.dev",
+        "display_name": "Radu (Local)",
+        "base_currency": "EUR",
+    },
+    {
+        "id": "00000000-0000-0000-0000-000000000002",
+        "email": "user2@local.dev",
+        "display_name": "Partner (Local)",
+        "base_currency": "EUR",
+    },
 )
 
 

@@ -18,7 +18,6 @@
         rel="stylesheet"
         href="https://cdn.jsdelivr.net/npm/@picocss/pico@2/css/pico.min.css"
     />
-    <!-- Local stylesheet overrides -->
     <link rel="stylesheet" href="./style.css" />
 
     <!-- Supabase JS v2 (UMD -> window.supabase) -->
@@ -39,7 +38,12 @@
             <ul>
                 <li><strong>Splitdumb</strong></li>
             </ul>
-            <ul>
+            <ul id="app-nav" hidden>
+                <li><a href="#" id="nav-expenses" class="nav-tab active">Expenses</a></li>
+                <li><a href="#" id="nav-analytics" class="nav-tab">Analytics</a></li>
+                <li><a href="#" id="nav-settings" class="nav-tab">Settings</a></li>
+            </ul>
+            <ul id="boot-status-wrap">
                 <li><small id="runtime-status" aria-busy="true">Loading…</small></li>
             </ul>
         </nav>
@@ -51,7 +55,7 @@
             <p aria-busy="true">Starting Python runtime and checking session…</p>
         </article>
 
-        <!-- Sign-in view (Supabase mode when signed out) -->
+        <!-- Sign-in view -->
         <article id="login-view" hidden>
             <header>
                 <h1>Sign in</h1>
@@ -80,42 +84,280 @@
                 />
 
                 <p id="login-error" class="error-text" role="alert" hidden></p>
-
                 <button type="submit" id="login-btn">Sign in</button>
             </form>
         </article>
 
-        <!-- Authenticated app view -->
-        <article id="app-view" hidden>
+        <!-- Authenticated App Shell -->
+        <div id="app-view" hidden>
+            <p id="app-error" class="error-text" role="alert" hidden></p>
+
+            <!-- 1. EXPENSES SCREEN -->
+            <section id="expenses-screen">
+                <article class="balance-card">
+                    <div class="balance-header">
+                        <div>
+                            <small class="muted-label">Current balance</small>
+                            <div id="balance-lines" class="balance-lines">
+                                <span aria-busy="true">Loading balances…</span>
+                            </div>
+                            <small id="balance-consolidated" class="muted-label" hidden></small>
+                        </div>
+                        <div class="balance-actions">
+                            <button type="button" id="open-add-btn">+ Add</button>
+                            <button type="button" id="open-settle-btn" class="secondary outline" disabled>
+                                Settle
+                            </button>
+                        </div>
+                    </div>
+                </article>
+
+                <div id="expenses-list" class="expense-list"></div>
+
+                <div class="pagination-row">
+                    <button type="button" id="load-older-btn" class="secondary outline" hidden>
+                        Load older (previous month)
+                    </button>
+                    <small id="feed-end-label" class="muted-label" hidden>
+                        No older expenses.
+                    </small>
+                </div>
+            </section>
+
+            <!-- 2. ADD / EDIT EXPENSE SCREEN -->
+            <section id="expense-form-screen" hidden>
+                <article>
+                    <header class="form-header">
+                        <h2 id="form-title">Add expense</h2>
+                        <button type="button" id="form-cancel-top-btn" class="secondary outline small-btn">
+                            Back
+                        </button>
+                    </header>
+
+                    <form id="expense-form">
+                        <label for="exp-title">Description</label>
+                        <input
+                            id="exp-title"
+                            type="text"
+                            placeholder="Groceries, dinner, flights…"
+                            required
+                        />
+
+                        <div class="grid">
+                            <div>
+                                <label for="exp-amount">Amount</label>
+                                <input
+                                    id="exp-amount"
+                                    type="text"
+                                    inputmode="decimal"
+                                    placeholder="0.00"
+                                    required
+                                />
+                            </div>
+                            <div>
+                                <label for="exp-currency">Currency</label>
+                                <select id="exp-currency"></select>
+                            </div>
+                        </div>
+
+                        <div class="grid">
+                            <div>
+                                <label for="exp-date">Date</label>
+                                <input id="exp-date" type="date" required />
+                            </div>
+                            <div>
+                                <label for="exp-paid-by">Paid by</label>
+                                <select id="exp-paid-by"></select>
+                            </div>
+                        </div>
+
+                        <fieldset id="split-fieldset">
+                            <legend>Split</legend>
+                            <div class="split-options">
+                                <label>
+                                    <input type="radio" name="split_mode" value="equal" checked />
+                                    50 / 50
+                                </label>
+                                <label>
+                                    <input type="radio" name="split_mode" value="full" />
+                                    Payer owed full (100%)
+                                </label>
+                                <label>
+                                    <input type="radio" name="split_mode" value="custom" />
+                                    Custom %
+                                </label>
+                            </div>
+
+                            <div id="custom-pct-wrap" hidden>
+                                <label for="exp-custom-pct">
+                                    Other person's share (%)
+                                </label>
+                                <input
+                                    id="exp-custom-pct"
+                                    type="text"
+                                    inputmode="decimal"
+                                    value="50"
+                                    placeholder="0–100"
+                                />
+                            </div>
+                            <small id="split-preview" class="muted-label"></small>
+                        </fieldset>
+
+                        <div class="tags-section">
+                            <label for="exp-tag-input">Tags</label>
+                            <div id="form-tags-selected" class="chip-list"></div>
+                            <div role="group">
+                                <input
+                                    id="exp-tag-input"
+                                    type="text"
+                                    placeholder="Add tag (e.g. food, rent, trip-2026)"
+                                    autocomplete="off"
+                                />
+                                <button type="button" id="exp-add-tag-btn" class="secondary">
+                                    Add
+                                </button>
+                            </div>
+                            <div id="form-tags-suggestions" class="chip-list suggestions"></div>
+                        </div>
+
+                        <p id="form-error" class="error-text" role="alert" hidden></p>
+
+                        <div class="actions-row">
+                            <button type="submit" id="form-save-btn">Save</button>
+                            <button type="button" id="form-cancel-btn" class="secondary outline">
+                                Cancel
+                            </button>
+                            <button type="button" id="form-delete-btn" class="contrast outline" hidden>
+                                Delete
+                            </button>
+                        </div>
+                    </form>
+                </article>
+            </section>
+
+            <!-- 3. ANALYTICS SCREEN -->
+            <section id="analytics-screen" hidden>
+                <article>
+                    <header>
+                        <h2>Analytics</h2>
+                    </header>
+
+                    <div class="preset-row">
+                        <button type="button" class="secondary outline small-btn" data-preset="this_month">
+                            This month
+                        </button>
+                        <button type="button" class="secondary outline small-btn" data-preset="last_month">
+                            Last month
+                        </button>
+                        <button type="button" class="secondary outline small-btn" data-preset="last_3m">
+                            Last 3 months
+                        </button>
+                        <button type="button" class="secondary outline small-btn" data-preset="all">
+                            All time
+                        </button>
+                    </div>
+
+                    <div class="grid">
+                        <div>
+                            <label for="analytics-from">From</label>
+                            <input id="analytics-from" type="date" />
+                        </div>
+                        <div>
+                            <label for="analytics-to">To</label>
+                            <input id="analytics-to" type="date" />
+                        </div>
+                    </div>
+
+                    <div class="analytics-tag-header">
+                        <label>Filter by tags</label>
+                        <div class="tag-mode-toggle">
+                            <label>
+                                <input type="radio" name="analytics_tag_mode" value="and" checked />
+                                AND
+                            </label>
+                            <label>
+                                <input type="radio" name="analytics_tag_mode" value="or" />
+                                OR
+                            </label>
+                        </div>
+                    </div>
+                    <div id="analytics-tags-picker" class="chip-list"></div>
+                    <small id="analytics-settlement-note" class="muted-label">
+                        Settlements are excluded by default unless you select the <code>settlement</code> tag.
+                    </small>
+
+                    <div class="actions-row" style="margin-top: 0.75rem;">
+                        <button type="button" id="analytics-apply-btn">Apply filters</button>
+                        <button type="button" id="analytics-clear-btn" class="secondary outline">
+                            Reset
+                        </button>
+                    </div>
+                </article>
+
+                <article id="analytics-summary-card">
+                    <header><strong>Summary</strong></header>
+                    <div id="analytics-summary"></div>
+                    <small id="analytics-consolidated" class="muted-label"></small>
+                </article>
+
+                <div id="analytics-list" class="expense-list"></div>
+            </section>
+
+            <!-- 4. SETTINGS SCREEN -->
+            <section id="settings-screen" hidden>
+                <article>
+                    <header>
+                        <h2>Settings</h2>
+                    </header>
+
+                    <dl class="session-details">
+                        <dt>Account</dt>
+                        <dd id="user-email">—</dd>
+                        <dt>Display name</dt>
+                        <dd id="user-display-name">—</dd>
+                        <dt>Backend</dt>
+                        <dd id="backend-mode">—</dd>
+                    </dl>
+
+                    <label for="settings-base-currency">Base currency (for summaries &amp; analytics)</label>
+                    <select id="settings-base-currency"></select>
+
+                    <div id="local-user-switcher" hidden>
+                        <label for="local-user-select">Act as local user</label>
+                        <select id="local-user-select"></select>
+                    </div>
+
+                    <div class="actions-row">
+                        <button type="button" id="signout-btn" class="secondary outline">
+                            Sign out
+                        </button>
+                    </div>
+
+                    <footer>
+                        <small id="runtime-info"></small>
+                    </footer>
+                </article>
+            </section>
+        </div>
+    </main>
+
+    <!-- Multi-currency Settle Confirmation Modal -->
+    <dialog id="settle-dialog">
+        <article>
             <header>
-                <h1>Signed in</h1>
-                <p id="welcome-text"></p>
+                <h3>Settle balances</h3>
+                <p>Select one or more currencies to settle:</p>
             </header>
-
-            <dl class="session-details">
-                <dt>Account</dt>
-                <dd id="user-email">—</dd>
-                <dt>Backend</dt>
-                <dd id="backend-mode">—</dd>
-            </dl>
-
-            <!-- Local mode only: quick mock user switcher -->
-            <div id="local-user-switcher" hidden>
-                <label for="local-user-select">Act as local user</label>
-                <select id="local-user-select"></select>
-            </div>
-
-            <div class="actions-row">
-                <button type="button" id="signout-btn" class="secondary outline">
-                    Sign out
-                </button>
-            </div>
-
+            <div id="settle-options"></div>
+            <p id="settle-error" class="error-text" role="alert" hidden></p>
             <footer>
-                <small id="runtime-info"></small>
+                <button type="button" id="settle-cancel-btn" class="secondary outline">
+                    Cancel
+                </button>
+                <button type="button" id="settle-confirm-btn">Confirm settle</button>
             </footer>
         </article>
-    </main>
+    </dialog>
 
     <script type="mpy" src="./app.py" config="./pyscript.json"></script>
 </body>

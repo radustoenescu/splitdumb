@@ -2,6 +2,7 @@
   "files": {
     "./config.py": "./config.py",
     "./core.py": "./core.py",
+    "./fx.py": "./fx.py",
     "./backend.py": "./backend.py"
   }
 }

@@ -12,6 +12,17 @@ header nav {
     margin-bottom: 1rem;
 }
 
+.nav-tab {
+    padding: 0.25rem 0.5rem;
+    border-radius: 0.35rem;
+    text-decoration: none;
+}
+
+.nav-tab.active {
+    font-weight: 700;
+    background: var(--pico-secondary-focus);
+}
+
 .local-banner {
     background: #fef3c7;
     color: #78350f;
@@ -29,14 +40,218 @@ header nav {
 .error-text {
     color: var(--pico-del-color, #c62828);
     font-size: 0.9rem;
-    margin-top: -0.25rem;
+    margin-top: 0.25rem;
+}
+
+.muted-label {
+    color: var(--pico-muted-color);
+    display: block;
+}
+
+/* Balance Card */
+.balance-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 1rem;
+    flex-wrap: wrap;
+}
+
+.balance-lines {
+    margin: 0.35rem 0;
+    font-size: 1.05rem;
+    font-weight: 600;
+}
+
+.balance-line {
+    margin: 0.15rem 0;
+}
+
+.balance-actions {
+    display: flex;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+}
+
+.balance-actions button {
+    width: auto;
+    margin-bottom: 0;
+    padding: 0.45rem 0.9rem;
+}
+
+.amount-pos {
+    color: #15803d;
+}
+
+.amount-neg {
+    color: #b91c1c;
+}
+
+.amount-zero {
+    color: var(--pico-muted-color);
+}
+
+/* Expense List */
+.expense-list {
+    display: flex;
+    flex-direction: column;
+    gap: 0.6rem;
+}
+
+.expense-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 0.75rem;
+    padding: 0.8rem 1rem;
+    border: 1px solid var(--pico-muted-border-color);
+    border-radius: 0.5rem;
+    background: var(--pico-card-background-color);
+    cursor: pointer;
+    transition: border-color 0.15s ease;
+}
+
+.expense-row:hover {
+    border-color: var(--pico-primary);
+}
+
+.expense-row.is-settlement {
+    border-left: 4px solid #0172ad;
+}
+
+.expense-main {
+    min-width: 0;
+    flex: 1;
+}
+
+.expense-title {
+    font-weight: 600;
+    word-break: break-word;
+}
+
+.expense-meta {
+    font-size: 0.82rem;
+    color: var(--pico-muted-color);
+    margin-top: 0.15rem;
+}
+
+.expense-amounts {
+    text-align: right;
+    white-space: nowrap;
+}
+
+.expense-total {
+    font-weight: 600;
+}
+
+.expense-impact {
+    font-size: 0.82rem;
+    font-weight: 600;
+}
+
+/* Chips / Tags */
+.chip-list {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.35rem;
+    margin: 0.35rem 0;
+}
+
+.chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    padding: 0.12rem 0.55rem;
+    border-radius: 999px;
+    font-size: 0.78rem;
+    background: var(--pico-secondary-focus);
+    border: 1px solid var(--pico-muted-border-color);
+}
+
+.chip-settlement {
+    background: #e0f2fe;
+    color: #075985;
+    border-color: #7dd3fc;
+}
+
+.chip-btn {
+    cursor: pointer;
+    width: auto;
+    margin: 0;
+    padding: 0.15rem 0.6rem;
+    border-radius: 999px;
+    font-size: 0.8rem;
+    background: transparent;
+    color: var(--pico-color);
+    border: 1px solid var(--pico-muted-border-color);
+}
+
+.chip-btn.selected {
+    background: var(--pico-primary);
+    color: var(--pico-primary-inverse);
+    border-color: var(--pico-primary);
+}
+
+.chip-remove {
+    cursor: pointer;
+    font-weight: 700;
+    margin-left: 0.2rem;
+}
+
+/* Forms */
+.form-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+}
+
+.form-header h2 {
+    margin: 0;
+}
+
+.small-btn {
+    width: auto;
+    padding: 0.3rem 0.7rem;
+    font-size: 0.85rem;
+    margin-bottom: 0;
+}
+
+.split-options {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 1rem;
+    margin-bottom: 0.5rem;
+}
+
+.preset-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4rem;
+    margin-bottom: 0.9rem;
+}
+
+.analytics-tag-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-top: 0.5rem;
+}
+
+.tag-mode-toggle {
+    display: flex;
+    gap: 0.75rem;
+}
+
+.pagination-row {
+    margin-top: 1rem;
+    text-align: center;
 }
 
 .session-details {
     display: grid;
     grid-template-columns: auto 1fr;
     gap: 0.4rem 1.25rem;
-    margin-bottom: 1.5rem;
+    margin-bottom: 1.25rem;
 }
 
 .session-details dt {
@@ -53,4 +268,17 @@ header nav {
     display: flex;
     gap: 0.75rem;
     flex-wrap: wrap;
+}
+
+.actions-row button {
+    width: auto;
+    margin-bottom: 0;
+}
+
+.settle-item {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    padding: 0.45rem 0;
+    border-bottom: 1px solid var(--pico-muted-border-color);
 }
