@@ -25,7 +25,7 @@ Splitdumb
   - expenses - list of expenes (show last week, with "infinite scroll" bringing a month at a time), with button to add expense (takes you to add expense screen) and settle (with confirmation)
     - taping an expense takes you to edit expense
   - edit expense - change its attributes, or delete it
-    - settle-typed expenses should also be editable, but cannot change things that make no sense - can add tags but cannot remove "settlement" tag
+    - settle-typed expenses should also be editable, but cannot change things that make no sense - can add tags but cannot remove "settlement"t
   - add expense
   - analytics
     - at the moment a screen showing the expenses filtered by tag (one more, with and/or) and date range
