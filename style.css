@@ -317,6 +317,59 @@ button,
     font-size: 0.8rem;
 }
 
+@keyframes sd-spin {
+    from {
+        transform: rotate(0deg);
+    }
+    to {
+        transform: rotate(360deg);
+    }
+}
+
+.refresh-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.32rem;
+    width: auto;
+    margin: 0;
+    padding: 0.2rem 0.58rem;
+    border-radius: 999px;
+    background: var(--sd-surface);
+    border: 1px solid var(--sd-border);
+    color: var(--sd-text-muted);
+    font-size: 0.74rem;
+    font-weight: 600;
+    line-height: 1.2;
+    box-shadow: none;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: border-color 0.15s ease, color 0.15s ease, transform 0.1s ease;
+}
+
+.refresh-btn:hover {
+    border-color: var(--sd-accent);
+    color: var(--sd-accent);
+}
+
+.refresh-btn:focus:not(:focus-visible) {
+    box-shadow: none;
+    border-color: var(--sd-border);
+    color: var(--sd-text-muted);
+}
+
+.refresh-btn:active {
+    transform: scale(0.96);
+}
+
+.refresh-btn.is-spinning {
+    border-color: var(--sd-accent-border);
+    color: var(--sd-accent);
+}
+
+.refresh-btn.is-spinning .refresh-svg {
+    animation: sd-spin 0.72s linear infinite;
+}
+
 .user-pill {
     display: inline-flex;
     align-items: center;
@@ -598,8 +651,15 @@ button,
     display: flex;
     align-items: center;
     justify-content: space-between;
+    flex-wrap: wrap;
     gap: 0.5rem;
     margin-bottom: 0.45rem;
+}
+
+.balance-top-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
 }
 
 .balance-lines {

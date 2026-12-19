@@ -442,3 +442,20 @@ def extract_initials(label: str) -> str:
     if len(letters) == 1:
         return letters[0]
     return letters[0] + letters[1]
+
+
+# ---------------------------------------------------------------------------
+# Foreground Auto-Refresh Cooldown Helper (pure Python, MicroPython-safe)
+# ---------------------------------------------------------------------------
+AUTO_REFRESH_COOLDOWN_MS = 1500
+
+
+def should_auto_refresh(
+    now_ms: int,
+    last_sync_ms: int,
+    cooldown_ms: int = AUTO_REFRESH_COOLDOWN_MS,
+) -> bool:
+    """Return True when enough time has elapsed since the previous data sync."""
+    if last_sync_ms <= 0:
+        return True
+    return (now_ms - last_sync_ms) >= cooldown_ms

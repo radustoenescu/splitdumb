@@ -200,3 +200,9 @@ def test_date_display_and_initials_helpers() -> None:
     assert core.extract_initials("roxana.angheloiu@gmail.com") == "RA"
     assert core.extract_initials("") == "?"
     assert core.extract_initials("—") == "?"
+
+
+def test_sync_cooldown() -> None:
+    assert core.should_auto_refresh(1000, 0) is True
+    assert core.should_auto_refresh(2000, 1000, cooldown_ms=1500) is False
+    assert core.should_auto_refresh(2500, 1000, cooldown_ms=1500) is True

@@ -3,7 +3,7 @@
 import asyncio
 import sys
 
-from pyscript import document, when, window
+from pyscript import document, ffi, when, window
 
 import backend
 import config
@@ -36,6 +36,14 @@ return_screen: str = "expenses"
 # Analytics state
 analytics_selected_tags: list[str] = []
 
+# Active screen & data sync state
+active_screen: str = "expenses"
+_sync_in_flight: bool = False
+_last_sync_ms: int = 0
+_pending_resume_sync: bool = False
+_auto_sync_task = None
+_event_proxies: list = []
+
 # Toast state (global task ref prevents MicroPython GC of in-flight sleep)
 _toast_task = None
 _toast_seq: int = 0
@@ -46,6 +54,12 @@ _toast_seq: int = 0
 # ---------------------------------------------------------------------------
 def _el(selector: str):
     return document.querySelector(selector)
+
+
+def _win():
+    """Return a real Window JsProxy (pyscript.window is the raw js global module)."""
+    dv = getattr(document, "defaultView", None)
+    return window if backend._is_nullish(dv) else dv
 
 
 def _closest(event, selector: str):
@@ -97,6 +111,35 @@ def _now_iso_minute() -> str:
     hh = int(js_date.getHours())
     mm = int(js_date.getMinutes())
     return f"{y:04d}-{m:02d}-{d:02d}T{hh:02d}:{mm:02d}"
+
+
+def _now_ms() -> int:
+    return int(window.Date.now())
+
+
+def _is_browser_online() -> bool:
+    nav = getattr(_win(), "navigator", None)
+    if backend._is_nullish(nav):
+        return True
+    online = getattr(nav, "onLine", None)
+    if backend._is_nullish(online):
+        return True
+    return bool(online)
+
+
+def _is_settle_dialog_open() -> bool:
+    dialog = _el("#settle-dialog")
+    if backend._is_nullish(dialog):
+        return False
+    return bool(getattr(dialog, "open", False))
+
+
+def _is_editing_or_modal_open() -> bool:
+    if current_user is None:
+        return True
+    if active_screen == "form":
+        return True
+    return _is_settle_dialog_open()
 
 
 def _my_profile() -> dict:
@@ -189,6 +232,8 @@ def _show_top_view(view_id: str) -> None:
 
 
 def _show_screen(screen: str, scroll_top: bool = True) -> None:
+    global active_screen
+    active_screen = screen
     document.body.setAttribute("data-screen", screen)
     screens = {
         "expenses": "expenses-screen",
@@ -209,7 +254,7 @@ def _show_screen(screen: str, scroll_top: bool = True) -> None:
         else:
             link.classList.remove("active")
     if scroll_top:
-        window.scrollTo(0, 0)
+        _win().scrollTo(0, 0)
 
 
 def _set_app_error(message: str | None) -> None:
@@ -462,9 +507,13 @@ async def _refresh_fx() -> None:
     fx_rates, fx_date = await fx.get_rates(_base_currency(), _today_iso())
 
 
-async def _refresh_home() -> None:
+async def _refresh_home(preserve_older: bool = False) -> None:
     global profiles_by_id, all_tags, current_balances
     global feed_expenses, feed_oldest_date, feed_next_month_ym
+    global _last_sync_ms, _pending_resume_sync
+
+    prev_oldest = feed_oldest_date
+    prev_next_ym = feed_next_month_ym
 
     _set_app_error(None)
     profiles = await active_backend.get_profiles()
@@ -474,12 +523,28 @@ async def _refresh_home() -> None:
     await _refresh_fx()
     current_balances = await active_backend.get_balances(current_user.id)
     all_tags = await active_backend.get_all_tags()
+    if analytics_selected_tags:
+        valid_tags = set(all_tags)
+        analytics_selected_tags[:] = [t for t in analytics_selected_tags if t in valid_tags]
 
     today = _today_iso()
     since_30d = core.subtract_days_iso(today, 30)
-    feed_expenses = await active_backend.list_initial_expenses(since_30d, min_limit=25)
+    keep_older = bool(preserve_older and prev_oldest and prev_oldest < since_30d)
+    query_since = prev_oldest if keep_older else since_30d
+    feed_expenses = await active_backend.list_initial_expenses(query_since, min_limit=25)
 
-    if feed_expenses:
+    if keep_older:
+        if feed_expenses:
+            actual_oldest = str(feed_expenses[-1]["expense_date"])
+            feed_oldest_date = min(prev_oldest, actual_oldest)
+        else:
+            feed_oldest_date = prev_oldest
+        if prev_next_ym is not None:
+            feed_next_month_ym = prev_next_ym
+        else:
+            y, m, _ = core.parse_iso_date(feed_oldest_date)
+            feed_next_month_ym = (y, m)
+    elif feed_expenses:
         feed_oldest_date = str(feed_expenses[-1]["expense_date"])
         y, m, _ = core.parse_iso_date(feed_oldest_date)
         feed_next_month_ym = (y, m)
@@ -496,6 +561,115 @@ async def _refresh_home() -> None:
     )
     await _update_pagination_controls()
     _render_settings()
+    _last_sync_ms = _now_ms()
+    _pending_resume_sync = False
+
+
+def _set_refresh_buttons_spinning(spinning: bool) -> None:
+    for selector in ("#expenses-refresh-btn", "#analytics-refresh-btn"):
+        btn = _el(selector)
+        if backend._is_nullish(btn):
+            continue
+        btn.disabled = spinning
+        if spinning:
+            btn.classList.add("is-spinning")
+        else:
+            btn.classList.remove("is-spinning")
+
+
+async def _sync_data(manual: bool = False, show_toast: bool = False) -> None:
+    """Refresh balances, feed, tags, and (if active) analytics safely without losing scroll/form."""
+    global _sync_in_flight, _pending_resume_sync
+    if current_user is None or active_backend is None:
+        return
+    if _sync_in_flight:
+        return
+    if not manual:
+        if _is_editing_or_modal_open() or not _is_browser_online():
+            _pending_resume_sync = True
+            return
+
+    _sync_in_flight = True
+    _pending_resume_sync = False
+    _set_refresh_buttons_spinning(True)
+    try:
+        await _refresh_home(preserve_older=True)
+        if active_screen == "analytics":
+            _render_analytics_tag_picker()
+            await _run_analytics()
+        if show_toast:
+            _show_toast("Up to date")
+    except Exception as exc:
+        _set_app_error(f"Failed to refresh data: {exc}")
+        _clear_loading_spinners_on_error()
+    finally:
+        _sync_in_flight = False
+        _set_refresh_buttons_spinning(False)
+
+
+def _schedule_resume_sync(force: bool = False) -> None:
+    global _auto_sync_task, _pending_resume_sync
+    if current_user is None or active_backend is None or _sync_in_flight:
+        return
+    if not force and not core.should_auto_refresh(_now_ms(), _last_sync_ms):
+        return
+    if _is_editing_or_modal_open() or not _is_browser_online():
+        _pending_resume_sync = True
+        return
+    _auto_sync_task = asyncio.create_task(_sync_data(manual=False, show_toast=False))
+
+
+def _flush_pending_resume_sync() -> None:
+    global _auto_sync_task
+    if _pending_resume_sync and not _is_editing_or_modal_open() and not _sync_in_flight:
+        _auto_sync_task = asyncio.create_task(_sync_data(manual=False, show_toast=False))
+
+
+# ---------------------------------------------------------------------------
+# Foreground Resume Lifecycle Listeners
+# ---------------------------------------------------------------------------
+def _on_visibility_change(event) -> None:
+    state = str(getattr(document, "visibilityState", ""))
+    if state == "visible":
+        _schedule_resume_sync(force=False)
+
+
+def _on_window_resume(event) -> None:
+    state = str(getattr(document, "visibilityState", "visible"))
+    if state != "hidden":
+        _schedule_resume_sync(force=False)
+
+
+def _on_window_online(event) -> None:
+    _schedule_resume_sync(force=True)
+
+
+def _on_window_storage(event) -> None:
+    if active_backend is None or active_backend.mode != "local":
+        return
+    raw_key = getattr(event, "key", None)
+    if backend._is_nullish(raw_key):
+        _schedule_resume_sync(force=True)
+        return
+    if str(raw_key) in ("splitdumb_local_expenses", "splitdumb_local_profiles"):
+        _schedule_resume_sync(force=True)
+
+
+def _add_listener(target, event_name: str, handler) -> None:
+    proxy = ffi.create_proxy(handler)
+    _event_proxies.append(proxy)
+    target.addEventListener(event_name, proxy)
+
+
+def _register_global_listeners() -> None:
+    if _event_proxies:
+        return
+    win = _win()
+    _add_listener(document, "visibilitychange", _on_visibility_change)
+    _add_listener(win, "pageshow", _on_window_resume)
+    _add_listener(win, "focus", _on_window_resume)
+    _add_listener(win, "online", _on_window_online)
+    _add_listener(win, "storage", _on_window_storage)
 
 
 async def _update_pagination_controls() -> None:
@@ -1130,8 +1304,10 @@ def _enter_signed_out() -> None:
 async def init() -> None:
     global active_backend
 
-    hostname = str(window.location.hostname)
-    search = str(window.location.search)
+    _register_global_listeners()
+    win = _win()
+    hostname = str(win.location.hostname)
+    search = str(win.location.search)
     active_backend = backend.create_backend(hostname, search)
 
     if active_backend.mode == "local":
@@ -1172,21 +1348,32 @@ async def on_login(event) -> None:
         btn.removeAttribute("aria-busy")
 
 
+@when("click", "#expenses-refresh-btn")
+@when("click", "#analytics-refresh-btn")
+async def on_manual_refresh(event) -> None:
+    event.preventDefault()
+    await _sync_data(manual=True, show_toast=True)
+
+
 @when("click", "#nav-expenses")
 async def on_nav_expenses(event) -> None:
     event.preventDefault()
     _show_screen("expenses")
-    try:
-        await _refresh_home()
-    except Exception as exc:
-        _set_app_error(f"Failed to load data: {exc}")
-        _clear_loading_spinners_on_error()
+    await _sync_data(manual=True, show_toast=False)
 
 
 @when("click", "#nav-analytics")
 async def on_nav_analytics(event) -> None:
+    global all_tags
     event.preventDefault()
     _show_screen("analytics")
+    try:
+        all_tags = await active_backend.get_all_tags()
+        if analytics_selected_tags:
+            valid_tags = set(all_tags)
+            analytics_selected_tags[:] = [t for t in analytics_selected_tags if t in valid_tags]
+    except Exception:
+        pass
     _render_analytics_tag_picker()
     await _run_analytics()
 
@@ -1315,6 +1502,7 @@ def on_suggest_tag_click(event) -> None:
 @when("click", "#form-cancel-top-btn")
 def on_form_cancel(event) -> None:
     _show_screen(return_screen)
+    _flush_pending_resume_sync()
 
 
 @when("submit", "#expense-form")
@@ -1390,7 +1578,7 @@ async def on_expense_save(event) -> None:
 async def on_expense_delete(event) -> None:
     if editing_expense_id is None:
         return
-    if not window.confirm("Delete this entry? This cannot be undone."):
+    if not _win().confirm("Delete this entry? This cannot be undone."):
         return
     btn = _el("#form-delete-btn")
     btn.disabled = True
@@ -1428,8 +1616,14 @@ def on_settle_backdrop_click(event) -> None:
         _el("#settle-dialog").close()
 
 
+@when("close", "#settle-dialog")
+def on_settle_dialog_closed(event) -> None:
+    _flush_pending_resume_sync()
+
+
 @when("click", "#settle-confirm-btn")
 async def on_settle_confirm(event) -> None:
+    global _pending_resume_sync
     partner = _partner_profile()
     err_el = _el("#settle-error")
     err_el.setAttribute("hidden", "")
@@ -1457,6 +1651,7 @@ async def on_settle_confirm(event) -> None:
         )
         if entries:
             await active_backend.create_expenses(entries, created_by=current_user.id)
+        _pending_resume_sync = False
         _el("#settle-dialog").close()
         await _refresh_home()
         settled_ccys = ", ".join(selected)

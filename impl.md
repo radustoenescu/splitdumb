@@ -75,8 +75,9 @@ Future changes **will break in the browser** even if `pytest` passes locally if 
    - Always check JS nullable fields with `_is_nullish(val)` (which uses `pyscript.ffi.is_none` instead of calling `.toString()` on JS arrays/objects).
 
 5. **Async tasks & DOM event delegation in `app.py`:**
-   - Keep a global reference to startup and background UI coroutines (`init_task = asyncio.create_task(init())`, `_toast_task = asyncio.create_task(...)`) so MicroPython's GC cannot collect an in-flight task.
+   - Keep a global reference to startup and background UI coroutines (`init_task = asyncio.create_task(init())`, `_toast_task = asyncio.create_task(...)`, `_auto_sync_task`) and to `ffi.create_proxy(...)` callbacks (`_event_proxies`) so MicroPython's GC cannot collect in-flight tasks or DOM listeners.
    - For dynamically rendered elements (expense rows, tag chips, payer pills, date preset buttons), attach a single `@when("click", "#container")` handler and inspect `_closest(event, "[data-...]")`. Do not dynamically register `@when` inside render loops.
+   - **Never call WebIDL `EventTarget` methods directly on `pyscript.window`:** In PyScript's MicroPython runtime, `from pyscript import window` is the top-level `js` global module (`mp_module_js`), not a `Window` `JsProxy` instance, so `window.addEventListener(...)` calls `EventTarget.prototype.addEventListener` with `this = undefined` and throws `TypeError: Illegal invocation`. Always resolve `win = document.defaultView` (`_win()` in `app.py`) first.
 
 ---
 

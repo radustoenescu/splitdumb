@@ -150,3 +150,7 @@ Persistent top navigation / tab bar once signed in: **Expenses** | **Analytics**
   - Per-currency breakdown showing **Total spend** (`SUM(amount_cents)`) and **Your share** (`paid_by == me ? amount_cents - owed_cents : owed_cents`).
   - Consolidated **Total spend** and **Your share** coerced into `base_currency` via the cached public FX rates.
 - **Filtered List:** Matching expenses listed underneath (tapping an item opens **Edit Expense**).
+
+### 4.5 Data Freshness & Sync (iOS PWA & Multi-Device)
+- **Foreground Auto-Refresh:** Resuming the app (`visibilitychange` → `visible`, `pageshow`, `focus`, `online`, plus cross-tab `storage` events in `?mode=local`) automatically refreshes balances, tags, feed (preserving already-paginated older months), and active Analytics results after a 1.5s cooldown. If the user is actively editing an expense or has the Settle modal open, the background refresh is deferred and flushed automatically as soon as the form/modal closes.
+- **Screen Refresh Buttons:** Dedicated **Refresh** buttons inside the **Expenses** balance card (`#expenses-refresh-btn`) and **Analytics** card header (`#analytics-refresh-btn`) provide a 1-tap manual sync with a spinning icon indicator and `"Up to date"` toast.

@@ -158,7 +158,22 @@
                 <article id="balance-card" class="balance-card" data-state="loading">
                     <div class="balance-top">
                         <span class="eyebrow-label">Current balance</span>
-                        <span id="balance-badge" class="status-pill" hidden></span>
+                        <div class="balance-top-actions">
+                            <span id="balance-badge" class="status-pill" hidden></span>
+                            <button
+                                type="button"
+                                id="expenses-refresh-btn"
+                                class="refresh-btn"
+                                title="Refresh expenses"
+                                aria-label="Refresh expenses"
+                            >
+                                <svg class="refresh-svg" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                    <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+                                    <path d="M21 3v6h-6" />
+                                </svg>
+                                <span>Refresh</span>
+                            </button>
+                        </div>
                     </div>
 
                     <div id="balance-lines" class="balance-lines">
@@ -340,6 +355,19 @@
                 <article class="filter-card">
                     <header class="section-card-header">
                         <h2>Analytics</h2>
+                        <button
+                            type="button"
+                            id="analytics-refresh-btn"
+                            class="refresh-btn"
+                            title="Refresh analytics"
+                            aria-label="Refresh analytics"
+                        >
+                            <svg class="refresh-svg" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+                                <path d="M21 3v6h-6" />
+                            </svg>
+                            <span>Refresh</span>
+                        </button>
                     </header>
 
                     <div class="preset-row" role="group" aria-label="Date range presets">
