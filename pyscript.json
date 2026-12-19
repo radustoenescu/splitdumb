@@ -1,5 +1,7 @@
 {
   "files": {
-    "./core.py": "./core.py"
+    "./config.py": "./config.py",
+    "./core.py": "./core.py",
+    "./backend.py": "./backend.py"
   }
 }

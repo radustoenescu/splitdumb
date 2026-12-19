@@ -1,6 +1,6 @@
-# Splitdumb (Hello World)
+# Splitdumb
 
-Minimal serverless browser Python app using **PyScript (MicroPython)** + **Pico.css**, with **`uv`** managing local dev tooling (tests, linting, local HTTP server).
+Serverless browser Python app using **PyScript (MicroPython)** + **Pico.css** + **Supabase Auth**, with **`uv`** managing local dev tooling.
 
 ## Local Development
 
@@ -8,14 +8,18 @@ Minimal serverless browser Python app using **PyScript (MicroPython)** + **Pico.
 # Install dev dependencies (pytest, ruff)
 uv sync
 
-# Run unit tests on shared pure-Python logic
+# Run unit tests
 uv run pytest
 
-# Lint / format
+# Lint
 uv run ruff check .
 
-# Serve locally (PyScript requires HTTP, not file://)
+# Serve locally
 uv run python -m http.server 8000
 ```
 
-Then open http://localhost:8000 in your browser.
+### Switching Backends Locally
+- **Supabase (default):** http://localhost:8000/
+- **Local unauthenticated dev mode (`localStorage`):** http://localhost:8000/?mode=local
+
+*(Note: `?mode=local` is only honored on `localhost` / `127.0.0.1` and is always ignored in production.)*

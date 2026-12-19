@@ -2,8 +2,16 @@
 <html lang="en">
 <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Splitdumb — Hello World</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>Splitdumb</title>
+
+    <!-- iOS / PWA Home Screen app metadata -->
+    <link rel="manifest" href="./manifest.json" />
+    <link rel="apple-touch-icon" href="./apple-touch-icon.png" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="apple-mobile-web-app-title" content="Splitdumb" />
+    <meta name="theme-color" content="#0172ad" />
 
     <!-- Pico.css (classless semantic styling) -->
     <link
@@ -13,54 +21,98 @@
     <!-- Local stylesheet overrides -->
     <link rel="stylesheet" href="./style.css" />
 
+    <!-- Supabase JS v2 (UMD -> window.supabase) -->
+    <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+
     <!-- PyScript (MicroPython runtime) -->
     <link rel="stylesheet" href="https://pyscript.net/releases/2026.7.2/core.css" />
     <script type="module" src="https://pyscript.net/releases/2026.7.2/core.js"></script>
 </head>
 <body>
+    <div id="local-mode-banner" class="local-banner" hidden>
+        <strong>LOCAL DEV MODE</strong> (unauthenticated, localStorage) —
+        <a href="./">Switch to Supabase</a>
+    </div>
+
     <header class="container">
         <nav>
             <ul>
                 <li><strong>Splitdumb</strong></li>
             </ul>
             <ul>
-                <li><small id="runtime-status" aria-busy="true">Loading MicroPython…</small></li>
+                <li><small id="runtime-status" aria-busy="true">Loading…</small></li>
             </ul>
         </nav>
     </header>
 
     <main class="container">
-        <article>
+        <!-- Boot / Session check -->
+        <article id="loading-view">
+            <p aria-busy="true">Starting Python runtime and checking session…</p>
+        </article>
+
+        <!-- Sign-in view (Supabase mode when signed out) -->
+        <article id="login-view" hidden>
             <header>
-                <h1>Hello from Browser Python</h1>
-                <p>Plain HTML + Pico.css + PyScript (MicroPython) with zero JS build step.</p>
+                <h1>Sign in</h1>
+                <p>Use your Splitdumb account to continue.</p>
             </header>
 
-            <form id="greet-form">
-                <label for="name-input">Your name</label>
-                <div role="group">
-                    <input
-                        id="name-input"
-                        type="text"
-                        placeholder="World"
-                        autocomplete="off"
-                    />
-                    <button type="submit" id="greet-btn" disabled>Greet</button>
-                </div>
+            <form id="login-form">
+                <label for="email-input">Email</label>
+                <input
+                    id="email-input"
+                    name="email"
+                    type="email"
+                    autocomplete="username"
+                    placeholder="you@example.com"
+                    required
+                />
+
+                <label for="password-input">Password</label>
+                <input
+                    id="password-input"
+                    name="password"
+                    type="password"
+                    autocomplete="current-password"
+                    placeholder="Password"
+                    required
+                />
+
+                <p id="login-error" class="error-text" role="alert" hidden></p>
+
+                <button type="submit" id="login-btn">Sign in</button>
             </form>
+        </article>
 
-            <p id="greeting-output" class="output"></p>
+        <!-- Authenticated app view -->
+        <article id="app-view" hidden>
+            <header>
+                <h1>Signed in</h1>
+                <p id="welcome-text"></p>
+            </header>
 
-            <hr />
+            <dl class="session-details">
+                <dt>Account</dt>
+                <dd id="user-email">—</dd>
+                <dt>Backend</dt>
+                <dd id="backend-mode">—</dd>
+            </dl>
 
-            <div class="counter-row">
-                <button type="button" id="counter-btn" class="secondary" disabled>
-                    Clicked 0 times
+            <!-- Local mode only: quick mock user switcher -->
+            <div id="local-user-switcher" hidden>
+                <label for="local-user-select">Act as local user</label>
+                <select id="local-user-select"></select>
+            </div>
+
+            <div class="actions-row">
+                <button type="button" id="signout-btn" class="secondary outline">
+                    Sign out
                 </button>
             </div>
 
             <footer>
-                <small id="runtime-info">Waiting for runtime…</small>
+                <small id="runtime-info"></small>
             </footer>
         </article>
     </main>
