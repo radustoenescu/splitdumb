@@ -42,7 +42,8 @@ def parse_amount_cents(raw: str) -> int:
         raise ValueError("Amount must be a number.")
     if len(frac_str) > 2:
         raise ValueError("Amount can have at most 2 decimal places.")
-    cents = int(whole_str) * 100 + int(frac_str.ljust(2, "0") if frac_str else "0")
+    frac_padded = (frac_str + "00")[:2] if frac_str else "00"
+    cents = int(whole_str) * 100 + int(frac_padded)
     if cents <= 0:
         raise ValueError("Amount must be greater than zero.")
     return cents
@@ -85,7 +86,8 @@ def parse_percent_to_bps(raw: str) -> int:
         raise ValueError("Percentage must be a number.")
     if len(frac_str) > 2:
         raise ValueError("Percentage can have at most 2 decimal places.")
-    bps = int(whole_str) * 100 + int(frac_str.ljust(2, "0") if frac_str else "0")
+    frac_padded = (frac_str + "00")[:2] if frac_str else "00"
+    bps = int(whole_str) * 100 + int(frac_padded)
     if bps < 0 or bps > 10000:
         raise ValueError("Percentage must be between 0 and 100.")
     return bps

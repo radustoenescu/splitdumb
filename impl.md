@@ -67,10 +67,12 @@ Future changes **will break in the browser** even if `pytest` passes locally if 
    - In production, the app is hosted at a subpath (`https://radu.ro/splitdumb/`, routed automatically by GitHub Pages because `radustoenescu.github.io` owns `radu.ro`).
    - Always reference local files as `./style.css`, `./app.py`, `./manifest.json`, `./apple-touch-icon.png` — never `/style.css`, which would 404 against `https://radu.ro/style.css`.
 
-4. **Cross the JS ↔ MicroPython FFI boundary via JSON serialization:**
+4. **Cross the JS ↔ MicroPython FFI boundary safely (no Pyodide-isms!):**
+   - **Never use trailing-underscore keyword escapes (like `.from_`, `.in_`, `.or_`):** Pyodide's `JsProxy` automatically strips a trailing underscore (`client.from_` → `client.from`), **MicroPython's `JsProxy` does NOT** (`'JsProxy' object has no attribute 'from_'`). Always use `getattr(js_obj, "from")(...)` (wrapped by `self._table(name)` in `backend.py`).
+   - **Normalize custom JS Thenables with `window.Promise.resolve(...)`:** `@supabase/postgrest-js` query builders are custom Thenables rather than `instanceof Promise`; always await them via `_await_js(query)` in `backend.py`.
+   - **Use DOM `NodeList.length` and `NodeList.item(i)`** when iterating `document.querySelectorAll(...)` results in `app.py` rather than Python `len()` / `[]` indexing.
    - In `backend.py`, all payloads passed into `supabase-js` use `_py_to_js(val)` (`window.JSON.parse(json.dumps(val))`) and all returned `response.data` payloads use `_js_to_py(val)` (`json.loads(str(window.JSON.stringify(val)))`).
-   - Keep this pattern for any new `supabase-js` or browser JS API calls: it guarantees native JS objects/arrays on input and native Python `dict`/`list`/`int`/`str`/`None` on output without proxy iteration bugs.
-   - Always check JS nullable fields with `_is_nullish(val)` (`val is None or str(val) in ("null", "undefined")`).
+   - Always check JS nullable fields with `_is_nullish(val)` (which uses `pyscript.ffi.is_none` instead of calling `.toString()` on JS arrays/objects).
 
 5. **Async tasks & DOM event delegation in `app.py`:**
    - Keep a global reference to startup coroutines (`init_task = asyncio.create_task(init())`) so MicroPython's GC cannot collect an in-flight task.
@@ -197,6 +199,8 @@ uv run python -m http.server 8000
 ## 7. Debugging & Operations
 
 ### Troubleshooting Common Errors
+- **`'JsProxy' object has no attribute 'from_'` (or similar trailing-underscore attribute error):**
+  - MicroPython's `JsProxy` does not strip trailing underscores for Python reserved keywords. Use `getattr(js_obj, "from")(...)` (or `self._table(...)` in `SupabaseBackend`), never `js_obj.from_(...)`.
 - **Stuck on "Loading…" or "Starting Python runtime…":**
   - Open Chrome/Safari DevTools Console. A Python syntax error, missing `pyscript.json` entry (`ImportError`), or blocked CDN script (`core.js` / `supabase-js`) will print a traceback there.
   - Ensure you are serving over `http://` or `https://`, not `file://`.

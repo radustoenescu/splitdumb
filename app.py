@@ -20,7 +20,7 @@ all_tags: list[str] = []
 current_balances: list[dict] = []
 fx_rates: dict[str, float] = {}
 fx_date: str = ""
-last_used_currency: str = config.DEFAULT_BASE_CURRENCY
+last_used_currency: str | None = None
 
 # Feed & pagination state
 feed_expenses: list[dict] = []
@@ -42,6 +42,20 @@ analytics_selected_tags: list[str] = []
 # ---------------------------------------------------------------------------
 def _el(selector: str):
     return document.querySelector(selector)
+
+
+def _closest(event, selector: str):
+    target = getattr(event, "target", None)
+    if backend._is_nullish(target):
+        return None
+    # On some browsers event.target can be a Text node (no .closest method)
+    if not hasattr(target, "closest"):
+        target = getattr(target, "parentElement", None)
+        if backend._is_nullish(target) or not hasattr(target, "closest"):
+            return None
+    # Call target.closest(...) directly (detaching DOM methods throws Illegal invocation)
+    found = target.closest(selector)
+    return None if backend._is_nullish(found) else found
 
 
 def _today_iso() -> str:
@@ -93,6 +107,16 @@ def _display_name(user_id: str) -> str:
 
 def _base_currency() -> str:
     return str(_my_profile().get("base_currency") or config.DEFAULT_BASE_CURRENCY).upper()
+
+
+def _default_expense_currency() -> str:
+    if last_used_currency:
+        return last_used_currency.upper()
+    if feed_expenses:
+        ccy = feed_expenses[0].get("currency")
+        if ccy:
+            return str(ccy).upper()
+    return config.DEFAULT_EXPENSE_CURRENCY
 
 
 def _show_top_view(view_id: str) -> None:
@@ -389,13 +413,13 @@ async def _load_older_month() -> None:
 # ---------------------------------------------------------------------------
 def _selected_split_mode() -> str:
     checked = document.querySelector('input[name="split_mode"]:checked')
-    return str(checked.value) if checked else "equal"
+    return str(checked.value) if not backend._is_nullish(checked) else "equal"
 
 
 def _set_split_mode_radio(mode: str) -> None:
     radios = document.querySelectorAll('input[name="split_mode"]')
-    for i in range(len(radios)):
-        r = radios[i]
+    for i in range(int(radios.length)):
+        r = radios.item(i)
         r.checked = str(r.value) == mode
 
 
@@ -495,7 +519,7 @@ def _open_expense_form(expense: dict | None, back_to: str = "expenses") -> None:
         _el("#form-title").textContent = "Add expense"
         _el("#exp-title").value = ""
         _el("#exp-amount").value = ""
-        _populate_currency_select(_el("#exp-currency"), last_used_currency or _base_currency())
+        _populate_currency_select(_el("#exp-currency"), _default_expense_currency())
         _el("#exp-date").value = _today_iso()
         _populate_payer_select(current_user.id if current_user else "")
         _set_split_mode_radio("equal")
@@ -611,7 +635,7 @@ def _render_analytics_tag_picker() -> None:
 
 def _analytics_tag_mode() -> str:
     checked = document.querySelector('input[name="analytics_tag_mode"]:checked')
-    return str(checked.value) if checked else "and"
+    return str(checked.value) if not backend._is_nullish(checked) else "and"
 
 
 async def _run_analytics() -> None:
@@ -725,6 +749,19 @@ def _render_settings() -> None:
 # ---------------------------------------------------------------------------
 # Auth & Lifecycle
 # ---------------------------------------------------------------------------
+def _clear_loading_spinners_on_error() -> None:
+    lines_el = _el("#balance-lines")
+    if not backend._is_nullish(lines_el.querySelector("[aria-busy]")):
+        lines_el.innerHTML = '<span class="muted-label">Balance unavailable</span>'
+    list_el = _el("#expenses-list")
+    if not feed_expenses and not str(list_el.innerHTML).strip():
+        _render_expense_list(
+            "#expenses-list",
+            [],
+            "Could not load expenses. Tap Expenses above to retry.",
+        )
+
+
 async def _enter_signed_in(user: backend.User) -> None:
     global current_user
     current_user = user
@@ -734,6 +771,7 @@ async def _enter_signed_in(user: backend.User) -> None:
         await _refresh_home()
     except Exception as exc:
         _set_app_error(f"Failed to load data: {exc}")
+        _clear_loading_spinners_on_error()
 
 
 def _enter_signed_out() -> None:
@@ -796,7 +834,11 @@ async def on_login(event) -> None:
 async def on_nav_expenses(event) -> None:
     event.preventDefault()
     _show_screen("expenses")
-    await _refresh_home()
+    try:
+        await _refresh_home()
+    except Exception as exc:
+        _set_app_error(f"Failed to load data: {exc}")
+        _clear_loading_spinners_on_error()
 
 
 @when("click", "#nav-analytics")
@@ -826,24 +868,30 @@ async def on_load_older(event) -> None:
 
 @when("click", "#expenses-list")
 async def on_click_feed_expense(event) -> None:
-    row = event.target.closest("[data-expense-id]")
-    if row is None or str(row) in ("null", "undefined"):
+    row = _closest(event, "[data-expense-id]")
+    if row is None:
         return
     exp_id = str(row.getAttribute("data-expense-id"))
-    exp = await active_backend.get_expense(exp_id)
-    if exp is not None:
-        _open_expense_form(exp, back_to="expenses")
+    try:
+        exp = await active_backend.get_expense(exp_id)
+        if exp is not None:
+            _open_expense_form(exp, back_to="expenses")
+    except Exception as exc:
+        _set_app_error(f"Could not open expense: {exc}")
 
 
 @when("click", "#analytics-list")
 async def on_click_analytics_expense(event) -> None:
-    row = event.target.closest("[data-expense-id]")
-    if row is None or str(row) in ("null", "undefined"):
+    row = _closest(event, "[data-expense-id]")
+    if row is None:
         return
     exp_id = str(row.getAttribute("data-expense-id"))
-    exp = await active_backend.get_expense(exp_id)
-    if exp is not None:
-        _open_expense_form(exp, back_to="analytics")
+    try:
+        exp = await active_backend.get_expense(exp_id)
+        if exp is not None:
+            _open_expense_form(exp, back_to="analytics")
+    except Exception as exc:
+        _set_app_error(f"Could not open expense: {exc}")
 
 
 @when("change", "#expense-form")
@@ -868,8 +916,8 @@ def on_add_tag_click(event) -> None:
 
 @when("click", "#form-tags-selected")
 def on_remove_tag_click(event) -> None:
-    btn = event.target.closest("[data-remove-tag]")
-    if btn is None or str(btn) in ("null", "undefined"):
+    btn = _closest(event, "[data-remove-tag]")
+    if btn is None:
         return
     tag = str(btn.getAttribute("data-remove-tag"))
     if editing_is_settlement and tag == core.SETTLEMENT_TAG:
@@ -880,8 +928,8 @@ def on_remove_tag_click(event) -> None:
 
 @when("click", "#form-tags-suggestions")
 def on_suggest_tag_click(event) -> None:
-    btn = event.target.closest("[data-suggest-tag]")
-    if btn is None or str(btn) in ("null", "undefined"):
+    btn = _closest(event, "[data-suggest-tag]")
+    if btn is None:
         return
     tag = str(btn.getAttribute("data-suggest-tag"))
     if tag not in form_tags:
@@ -1005,7 +1053,7 @@ async def on_settle_confirm(event) -> None:
         return
 
     boxes = document.querySelectorAll('input[name="settle_currency"]:checked')
-    selected = [str(boxes[i].value) for i in range(len(boxes))]
+    selected = [str(boxes.item(i).value) for i in range(int(boxes.length))]
     if not selected:
         err_el.textContent = "Select at least one currency to settle."
         err_el.removeAttribute("hidden")
@@ -1037,8 +1085,8 @@ async def on_settle_confirm(event) -> None:
 
 @when("click", "#analytics-tags-picker")
 async def on_analytics_tag_click(event) -> None:
-    btn = event.target.closest("[data-analytics-tag]")
-    if btn is None or str(btn) in ("null", "undefined"):
+    btn = _closest(event, "[data-analytics-tag]")
+    if btn is None:
         return
     tag = str(btn.getAttribute("data-analytics-tag"))
     if tag in analytics_selected_tags:
@@ -1051,8 +1099,8 @@ async def on_analytics_tag_click(event) -> None:
 
 @when("click", "#analytics-screen")
 async def on_analytics_preset_click(event) -> None:
-    btn = event.target.closest("[data-preset]")
-    if btn is None or str(btn) in ("null", "undefined"):
+    btn = _closest(event, "[data-preset]")
+    if btn is None:
         return
     preset = str(btn.getAttribute("data-preset"))
     today = _today_iso()

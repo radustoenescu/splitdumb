@@ -28,27 +28,61 @@ class User:
 
 
 def _is_nullish(value) -> bool:
-    return value is None or str(value) in ("null", "undefined")
+    if value is None:
+        return True
+    if isinstance(value, str):
+        return value in ("null", "undefined")
+    try:
+        from pyscript import ffi
+
+        return bool(ffi.is_none(value))
+    except Exception:
+        return False
 
 
 def _raise_if_error(response, err_cls=BackendError) -> None:
-    if not _is_nullish(response.error):
-        msg = getattr(response.error, "message", None) or str(response.error)
+    if _is_nullish(response):
+        return
+    err = getattr(response, "error", None)
+    if not _is_nullish(err):
+        msg = getattr(err, "message", None) or str(err)
         raise err_cls(str(msg))
 
 
 def _js_to_py(js_val):
     if _is_nullish(js_val):
         return None
-    from pyscript import window
+    try:
+        from pyscript import window
 
-    return json.loads(str(window.JSON.stringify(js_val)))
+        serialized = window.JSON.stringify(js_val)
+        if _is_nullish(serialized):
+            return None
+        s = str(serialized)
+        if s in ("undefined", "null", ""):
+            return None
+        return json.loads(s)
+    except ImportError:
+        return json.loads(json.dumps(js_val))
 
 
 def _py_to_js(py_val):
-    from pyscript import window
+    try:
+        from pyscript import window
 
-    return window.JSON.parse(json.dumps(py_val))
+        return window.JSON.parse(json.dumps(py_val))
+    except ImportError:
+        return json.loads(json.dumps(py_val))
+
+
+async def _await_js(awaitable):
+    """Resolve both native JS Promises and custom JS Thenables (e.g. PostgrestBuilder)."""
+    try:
+        from pyscript import window
+
+        return await window.Promise.resolve(awaitable)
+    except ImportError:
+        return await awaitable
 
 
 def _sort_expenses_desc(expenses: list[dict]) -> list[dict]:
@@ -64,14 +98,26 @@ class SupabaseBackend:
 
     mode = "supabase"
 
-    def __init__(self, url: str = config.SUPABASE_URL, key: str = config.SUPABASE_PUBLISHABLE_KEY):
-        from pyscript import window
+    def __init__(
+        self,
+        url: str = config.SUPABASE_URL,
+        key: str = config.SUPABASE_PUBLISHABLE_KEY,
+        client=None,
+    ):
+        if client is None:
+            from pyscript import window
 
-        self._client = window.supabase.createClient(url, key)
+            client = window.supabase.createClient(url, key)
+        self._client = client
+
+    def _table(self, name: str):
+        # @supabase/supabase-js uses client.from(table); MicroPython JsProxy does not
+        # map trailing-underscore .from_ -> .from like Pyodide does.
+        return getattr(self._client, "from")(name)
 
     # -- Auth ----------------------------------------------------------------
     async def get_user(self) -> User | None:
-        response = await self._client.auth.getSession()
+        response = await _await_js(self._client.auth.getSession())
         _raise_if_error(response, AuthError)
         session = response.data.session
         if _is_nullish(session) or _is_nullish(session.user):
@@ -80,7 +126,7 @@ class SupabaseBackend:
 
     async def sign_in(self, email: str, password: str) -> User:
         credentials = _py_to_js({"email": email.strip(), "password": password})
-        response = await self._client.auth.signInWithPassword(credentials)
+        response = await _await_js(self._client.auth.signInWithPassword(credentials))
         _raise_if_error(response, AuthError)
         user = response.data.user
         if _is_nullish(user):
@@ -88,23 +134,23 @@ class SupabaseBackend:
         return User(str(user.id), str(user.email))
 
     async def sign_out(self) -> None:
-        response = await self._client.auth.signOut()
+        response = await _await_js(self._client.auth.signOut())
         _raise_if_error(response, AuthError)
 
     # -- Profiles ------------------------------------------------------------
     async def get_profiles(self) -> list[dict]:
-        resp = await self._client.from_("profiles").select("*").order("display_name")
+        resp = await _await_js(self._table("profiles").select("*").order("display_name"))
         _raise_if_error(resp)
         return _js_to_py(resp.data) or []
 
     async def update_base_currency(self, user_id: str, base_currency: str) -> None:
         payload = _py_to_js({"base_currency": base_currency.upper()})
-        resp = await self._client.from_("profiles").update(payload).eq("id", user_id)
+        resp = await _await_js(self._table("profiles").update(payload).eq("id", user_id))
         _raise_if_error(resp)
 
     # -- Balances & Tags (SQL RPCs) ------------------------------------------
     async def get_balances(self, user_id: str) -> list[dict]:
-        resp = await self._client.rpc("get_balances")
+        resp = await _await_js(self._client.rpc("get_balances"))
         _raise_if_error(resp)
         rows = _js_to_py(resp.data) or []
         return [
@@ -114,7 +160,7 @@ class SupabaseBackend:
         ]
 
     async def get_all_tags(self) -> list[str]:
-        resp = await self._client.rpc("get_all_tags")
+        resp = await _await_js(self._client.rpc("get_all_tags"))
         _raise_if_error(resp)
         rows = _js_to_py(resp.data) or []
         return [str(r["tag"]) for r in rows if r.get("tag")]
@@ -122,50 +168,50 @@ class SupabaseBackend:
     # -- Expenses ------------------------------------------------------------
     async def list_initial_expenses(self, since_date: str, min_limit: int = 25) -> list[dict]:
         q_recent = (
-            self._client.from_("expenses")
+            self._table("expenses")
             .select("*")
             .gte("expense_date", since_date)
             .order("expense_date", _py_to_js({"ascending": False}))
             .order("created_at", _py_to_js({"ascending": False}))
         )
-        resp_recent = await q_recent
+        resp_recent = await _await_js(q_recent)
         _raise_if_error(resp_recent)
         recent_rows = _js_to_py(resp_recent.data) or []
         if len(recent_rows) >= min_limit:
             return recent_rows
 
         q_min = (
-            self._client.from_("expenses")
+            self._table("expenses")
             .select("*")
             .order("expense_date", _py_to_js({"ascending": False}))
             .order("created_at", _py_to_js({"ascending": False}))
             .limit(min_limit)
         )
-        resp_min = await q_min
+        resp_min = await _await_js(q_min)
         _raise_if_error(resp_min)
         return _js_to_py(resp_min.data) or []
 
     async def list_expenses_in_range(self, date_from: str, date_to: str) -> list[dict]:
         q = (
-            self._client.from_("expenses")
+            self._table("expenses")
             .select("*")
             .gte("expense_date", date_from)
             .lte("expense_date", date_to)
             .order("expense_date", _py_to_js({"ascending": False}))
             .order("created_at", _py_to_js({"ascending": False}))
         )
-        resp = await q
+        resp = await _await_js(q)
         _raise_if_error(resp)
         return _js_to_py(resp.data) or []
 
     async def has_expenses_before(self, before_date: str) -> bool:
         q = (
-            self._client.from_("expenses")
+            self._table("expenses")
             .select("id")
             .lt("expense_date", before_date)
             .limit(1)
         )
-        resp = await q
+        resp = await _await_js(q)
         _raise_if_error(resp)
         rows = _js_to_py(resp.data) or []
         return len(rows) > 0
@@ -178,7 +224,7 @@ class SupabaseBackend:
         date_to: str = "",
     ) -> list[dict]:
         norm_tags = [core.normalize_tag(t) for t in selected_tags if t.strip()]
-        q = self._client.from_("expenses").select("*")
+        q = self._table("expenses").select("*")
         if core.SETTLEMENT_TAG not in norm_tags:
             q = q.eq("is_settlement", False)
         if date_from:
@@ -193,12 +239,14 @@ class SupabaseBackend:
         q = q.order("expense_date", _py_to_js({"ascending": False})).order(
             "created_at", _py_to_js({"ascending": False})
         )
-        resp = await q
+        resp = await _await_js(q)
         _raise_if_error(resp)
         return _js_to_py(resp.data) or []
 
     async def get_expense(self, expense_id: str) -> dict | None:
-        resp = await self._client.from_("expenses").select("*").eq("id", expense_id).limit(1)
+        resp = await _await_js(
+            self._table("expenses").select("*").eq("id", expense_id).limit(1)
+        )
         _raise_if_error(resp)
         rows = _js_to_py(resp.data) or []
         return rows[0] if rows else None
@@ -209,13 +257,13 @@ class SupabaseBackend:
             row = dict(entry)
             row["created_by"] = created_by
             payload.append(row)
-        resp = await self._client.from_("expenses").insert(_py_to_js(payload)).select("*")
+        resp = await _await_js(self._table("expenses").insert(_py_to_js(payload)).select("*"))
         _raise_if_error(resp)
         return _js_to_py(resp.data) or []
 
     async def update_expense(self, expense_id: str, updates: dict) -> dict:
-        resp = (
-            await self._client.from_("expenses")
+        resp = await _await_js(
+            self._table("expenses")
             .update(_py_to_js(updates))
             .eq("id", expense_id)
             .select("*")
@@ -227,7 +275,7 @@ class SupabaseBackend:
         return rows[0]
 
     async def delete_expense(self, expense_id: str) -> None:
-        resp = await self._client.from_("expenses").delete().eq("id", expense_id)
+        resp = await _await_js(self._table("expenses").delete().eq("id", expense_id))
         _raise_if_error(resp)
 
 

@@ -27,22 +27,29 @@ async def get_rates(
     cached_rates: dict[str, float] = {}
     cached_date = ""
     raw_cache = storage.getItem(_cache_key(base))
-    if raw_cache is not None and str(raw_cache) not in ("", "null", "undefined"):
-        try:
-            payload = json.loads(str(raw_cache))
-            cached_rates = {k.upper(): float(v) for k, v in payload.get("rates", {}).items()}
-            cached_date = str(payload.get("date", ""))
-            if payload.get("fetched_on") == today_iso and cached_rates:
-                return cached_rates, cached_date
-        except Exception:
-            cached_rates = {}
+    if raw_cache is not None and (
+        not isinstance(raw_cache, str) or raw_cache not in ("", "null", "undefined")
+    ):
+        raw_str = str(raw_cache)
+        if raw_str not in ("", "null", "undefined"):
+            try:
+                payload = json.loads(raw_str)
+                cached_rates = {
+                    k.upper(): float(v) for k, v in payload.get("rates", {}).items()
+                }
+                cached_date = str(payload.get("date", ""))
+                if payload.get("fetched_on") == today_iso and cached_rates:
+                    return cached_rates, cached_date
+            except Exception:
+                cached_rates = {}
 
     try:
         from pyscript import fetch
 
         resp = await fetch(f"{_API_BASE}?base={base}")
         if resp.ok:
-            data = await resp.json()
+            raw_text = await resp.text()
+            data = json.loads(str(raw_text))
             rates = {str(k).upper(): float(v) for k, v in data.get("rates", {}).items()}
             rate_date = str(data.get("date", today_iso))
             storage.setItem(
