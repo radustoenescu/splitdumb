@@ -153,70 +153,40 @@ def _py_to_js(py_val):
 async def _await_js(awaitable, timeout_ms: int = _NETWORK_TIMEOUT_MS):
     """Resolve native JS Promises & PostgREST Thenables with a network timeout."""
     try:
-        from pyscript import ffi, window
+        from pyscript import window
     except ImportError:
         return await awaitable
 
-    base_promise = window.Promise.resolve(awaitable)
-    if timeout_ms <= 0:
-        try:
-            return await base_promise
-        except Exception as exc:
-            if _looks_like_network_error(str(exc)) or not _is_browser_online():
-                raise NetworkError(str(exc)) from exc
-            raise
-
-    win = _win()
-    timer_id = None
-    timeout_cb_holder: list = []
-
-    def _executor(resolve, reject):
-        nonlocal timer_id
-
-        def _on_timeout():
-            reject(window.Error.new("Network timeout"))
-
-        cb = ffi.create_proxy(_on_timeout)
-        timeout_cb_holder.append(cb)
-        timer_id = win.setTimeout(cb, timeout_ms)
-
-    exec_proxy = ffi.create_proxy(_executor)
-    timeout_promise = window.Promise.new(exec_proxy)
     try:
-        pair = window.Array.of(base_promise, timeout_promise)
-        return await window.Promise.race(pair)
+        race_fn = getattr(window, "_sdRaceTimeout", None)
+        if timeout_ms > 0 and not _is_nullish(race_fn):
+            return await race_fn(awaitable, timeout_ms)
+        return await window.Promise.resolve(awaitable)
     except Exception as exc:
         if _looks_like_network_error(str(exc)) or not _is_browser_online():
             raise NetworkError(str(exc)) from exc
         raise
-    finally:
-        if not _is_nullish(timer_id):
-            try:
-                win.clearTimeout(timer_id)
-            except Exception:
-                pass
-        try:
-            exec_proxy.destroy()
-        except Exception:
-            pass
-        for cb in timeout_cb_holder:
-            try:
-                cb.destroy()
-            except Exception:
-                pass
 
 
 def generate_uuid4() -> str:
-    """Generate a lowercase RFC 4122 UUID v4 (browser crypto.randomUUID with urandom fallback)."""
+    """Generate a lowercase RFC 4122 UUID v4 (browser crypto.randomUUID with Python fallback)."""
     try:
         from pyscript import window
 
-        crypto = getattr(window, "crypto", None)
-        if not _is_nullish(crypto) and hasattr(crypto, "randomUUID"):
-            return str(crypto.randomUUID()).lower()
+        uuid_fn = getattr(window, "_sdUuid4", None)
+        if not _is_nullish(uuid_fn):
+            val = str(uuid_fn()).lower()
+            if len(val) == 36:
+                return val
     except Exception:
         pass
-    return core.format_uuid4_from_bytes(os.urandom(16))
+    try:
+        raw = os.urandom(16)
+    except Exception:
+        import random
+
+        raw = bytes(random.getrandbits(8) for _ in range(16))
+    return core.format_uuid4_from_bytes(raw)
 
 
 def _now_utc_iso(fallback_date: str = "2026-01-01") -> str:

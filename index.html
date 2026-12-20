@@ -522,6 +522,25 @@
     <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
     <script>
+        window._sdRaceTimeout = (thenable, ms) =>
+            new Promise((resolve, reject) => {
+                const timer = setTimeout(() => reject(new Error("Network timeout")), ms);
+                Promise.resolve(thenable).then(
+                    (val) => {
+                        clearTimeout(timer);
+                        resolve(val);
+                    },
+                    (err) => {
+                        clearTimeout(timer);
+                        reject(err);
+                    }
+                );
+            });
+        window._sdUuid4 = () =>
+            typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+                ? crypto.randomUUID()
+                : "";
+
         if ("serviceWorker" in navigator) {
             const warmRuntimeAssets = () => {
                 navigator.serviceWorker.ready
