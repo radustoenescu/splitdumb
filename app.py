@@ -212,7 +212,21 @@ def _render_header_user() -> None:
     _el("#header-user-avatar").textContent = core.extract_initials(name)
 
 
+def _set_boot_stage(msg: str, is_error: bool = False) -> None:
+    fn = getattr(window, "_sdSetBootStage", None)
+    if not backend._is_nullish(fn):
+        try:
+            fn(msg, is_error)
+        except Exception:
+            pass
+
+
 def _show_top_view(view_id: str) -> None:
+    if view_id != "loading-view":
+        try:
+            window._sdBootDone = True
+        except Exception:
+            pass
     for name in ("loading-view", "login-view", "app-view"):
         el = _el(f"#{name}")
         if name == view_id:
@@ -1494,26 +1508,32 @@ def _enter_signed_out() -> None:
 async def init() -> None:
     global active_backend
 
-    _register_global_listeners()
-    win = _win()
-    hostname = str(win.location.hostname)
-    search = str(win.location.search)
-    active_backend = backend.create_backend(hostname, search)
-
-    if active_backend.mode == "local":
-        _el("#local-mode-banner").removeAttribute("hidden")
-
     try:
-        user = await active_backend.get_user()
-    except Exception as exc:
-        _enter_signed_out()
-        _set_login_error(f"Could not check session: {exc}")
-        return
+        _set_boot_stage("Starting Python…")
+        _register_global_listeners()
+        win = _win()
+        hostname = str(win.location.hostname)
+        search = str(win.location.search)
+        active_backend = backend.create_backend(hostname, search)
 
-    if user is not None:
-        await _enter_signed_in(user)
-    else:
-        _enter_signed_out()
+        if active_backend.mode == "local":
+            _el("#local-mode-banner").removeAttribute("hidden")
+
+        _set_boot_stage("Restoring session…")
+        try:
+            user = await active_backend.get_user()
+        except Exception as exc:
+            _enter_signed_out()
+            _set_login_error(f"Could not check session: {exc}")
+            return
+
+        if user is not None:
+            _set_boot_stage("Loading data…")
+            await _enter_signed_in(user)
+        else:
+            _enter_signed_out()
+    except Exception as exc:
+        _set_boot_stage(f"Init failed: {exc}", is_error=True)
 
 
 # ---------------------------------------------------------------------------

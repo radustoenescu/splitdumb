@@ -8,7 +8,7 @@
  * - Supabase API & Frankfurter FX requests: NEVER intercepted.
  */
 
-const SHELL_CACHE = "splitdumb-shell-v3";
+const SHELL_CACHE = "splitdumb-shell-v4";
 const CDN_CACHE = "splitdumb-cdn-v2";
 const NETWORK_TIMEOUT_MS = 1800;
 const OFFLINE_COOLDOWN_MS = 5000;
@@ -149,7 +149,7 @@ async function fetchWithTimeout(request, timeoutMs) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
-        return await fetch(request, { cache: "no-cache", signal: controller.signal });
+        return await fetch(request.url, { cache: "no-cache", signal: controller.signal });
     } finally {
         clearTimeout(timer);
     }

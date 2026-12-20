@@ -121,7 +121,8 @@
                     <path d="M17 7.5c0-1.9-2.2-3.5-5-3.5S7 5.6 7 7.5 9.2 11 12 11s5 1.6 5 3.5S14.8 18 12 18s-5-1.6-5-3.5" />
                 </svg>
             </div>
-            <p class="splash-text" aria-busy="true">Starting Splitdumb…</p>
+            <p id="splash-text" class="splash-text" aria-busy="true">Starting Splitdumb…</p>
+            <small id="boot-diag" class="muted-label" style="margin-top:0.65rem;" hidden></small>
         </article>
 
         <!-- Sign-in view -->
@@ -552,6 +553,44 @@
             typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
                 ? crypto.randomUUID()
                 : "";
+
+        window._sdSetBootStage = (msg, isError) => {
+            const splash = document.querySelector("#splash-text");
+            const diag = document.querySelector("#boot-diag");
+            if (splash && !isError) {
+                splash.textContent = msg;
+            }
+            if (diag && isError) {
+                diag.textContent = msg;
+                diag.removeAttribute("hidden");
+                if (splash) splash.removeAttribute("aria-busy");
+            }
+        };
+        window._sdBootDone = false;
+        window.addEventListener("error", (ev) => {
+            if (!window._sdBootDone && ev && ev.message) {
+                window._sdSetBootStage(`Boot error: ${ev.message}`, true);
+            }
+        });
+        window.addEventListener("unhandledrejection", (ev) => {
+            if (!window._sdBootDone && ev && ev.reason) {
+                const reason = ev.reason.message || String(ev.reason);
+                window._sdSetBootStage(`Boot rejected: ${reason}`, true);
+            }
+        });
+        setTimeout(() => {
+            if (window._sdBootDone) return;
+            const sw =
+                "serviceWorker" in navigator && navigator.serviceWorker.controller
+                    ? "SW active"
+                    : "no SW";
+            const net = navigator.onLine ? "online" : "offline";
+            const stage = document.querySelector("#splash-text")?.textContent || "";
+            window._sdSetBootStage(
+                `Still loading (${stage} · ${net} · ${sw}). If offline, reopen once online to finish caching.`,
+                true
+            );
+        }, 8000);
 
         if ("serviceWorker" in navigator) {
             const warmRuntimeAssets = () => {
