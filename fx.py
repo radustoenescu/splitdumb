@@ -4,6 +4,7 @@ import json
 
 _API_BASE = "https://api.frankfurter.dev/v1/latest"
 _CACHE_PREFIX = "splitdumb_fx_cache_"
+_FX_TIMEOUT_MS = 2500
 
 
 def _cache_key(base_currency: str) -> str:
@@ -11,12 +12,16 @@ def _cache_key(base_currency: str) -> str:
 
 
 async def get_rates(
-    base_currency: str, today_iso: str, storage=None
+    base_currency: str,
+    today_iso: str,
+    storage=None,
+    allow_network: bool = True,
 ) -> tuple[dict[str, float], str]:
     """Return (rates_dict, date_label) where 1 base_currency = rate * other_currency.
 
-    Uses today's localStorage cache when fresh, fetches Frankfurter otherwise,
-    and falls back gracefully to stale cached rates or an empty dict if offline.
+    Uses today's localStorage cache when fresh, fetches Frankfurter otherwise (with a
+    short timeout so offline/stalled networks never block startup), and falls back
+    gracefully to stale cached rates or an empty dict if offline.
     """
     base = base_currency.upper()
     if storage is None:
@@ -43,10 +48,18 @@ async def get_rates(
             except Exception:
                 cached_rates = {}
 
-    try:
-        from pyscript import fetch
+    if not allow_network:
+        return cached_rates, cached_date
 
-        resp = await fetch(f"{_API_BASE}?base={base}")
+    try:
+        from pyscript import fetch, window
+
+        fetch_promise = fetch(f"{_API_BASE}?base={base}")
+        race_fn = getattr(window, "_sdRaceTimeout", None)
+        if race_fn is not None:
+            resp = await race_fn(fetch_promise, _FX_TIMEOUT_MS)
+        else:
+            resp = await fetch_promise
         if resp.ok:
             raw_text = await resp.text()
             data = json.loads(str(raw_text))

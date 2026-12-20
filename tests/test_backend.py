@@ -640,3 +640,47 @@ def test_offline_sync_handles_idempotent_retry_and_partner_delete() -> None:
     asyncio.run(sb.create_expenses([entry], created_by=u1["id"]))
     rows = asyncio.run(sb.list_initial_expenses("2026-01-01", min_limit=50))
     assert len(rows) == 1 and rows[0]["id"] == dup_id
+
+
+def test_ios_false_online_fast_fail_and_expired_jwt_offline_recovery() -> None:
+    u1 = config.LOCAL_MOCK_USERS[0]
+    u2 = config.LOCAL_MOCK_USERS[1]
+    fake_client = _FakeJsSupabaseClient([u1, u2], active_user_id=u1["id"])
+    sb = backend.SupabaseBackend(client=fake_client)
+    remote = _ToggleableRemote(sb)
+    storage = MemoryStorage()
+
+    # Browser claims navigator.onLine=True even when network is dead (iOS WKWebView cold start)
+    sync_be = backend.OfflineSyncBackend(
+        remote=remote, storage=storage, online_getter=lambda: True
+    )
+    assert asyncio.run(sync_be.get_user()) is not None
+    assert len(asyncio.run(sync_be.get_profiles())) == 2
+
+    # Now kill actual network while online_getter still returns True, and count remote attempts
+    calls = {"count": 0}
+    orig_guard = remote._guard
+
+    def _counting_guard() -> None:
+        calls["count"] += 1
+        orig_guard()
+
+    remote._guard = _counting_guard  # type: ignore[method-assign]
+    remote.online = False
+
+    # First call trips the circuit breaker; remaining startup calls skip network immediately
+    assert len(asyncio.run(sync_be.get_profiles())) == 2
+    assert calls["count"] == 1
+    asyncio.run(sync_be.get_balances(u1["id"]))
+    asyncio.run(sync_be.get_all_tags())
+    asyncio.run(sync_be.list_initial_expenses("2026-12-01"))
+    asyncio.run(sync_be.has_expenses_before("2026-12-01"))
+    assert calls["count"] == 1
+
+    # Simulate GoTrue returning session=None when offline with persisted sb-<ref>-auth-token
+    remote.online = True
+    sync_be.reset_reachability()
+    fake_client.auth._signed_in = False
+    storage.setItem("sb-hwtnzpdsaqccahidazgc-auth-token", '{"refresh_token":"still-valid"}')
+    recovered = asyncio.run(sync_be.get_user())
+    assert recovered is not None and recovered.id == u1["id"]

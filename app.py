@@ -519,7 +519,13 @@ def _render_expense_list(container_selector: str, expenses: list[dict], empty_ms
 # ---------------------------------------------------------------------------
 async def _refresh_fx() -> None:
     global fx_rates, fx_date
-    fx_rates, fx_date = await fx.get_rates(_base_currency(), _today_iso())
+    allow_net = bool(_backend_sync_status().get("online", True))
+    try:
+        fx_rates, fx_date = await fx.get_rates(
+            _base_currency(), _today_iso(), allow_network=allow_net
+        )
+    except TypeError:
+        fx_rates, fx_date = await fx.get_rates(_base_currency(), _today_iso())
 
 
 async def _refresh_home(preserve_older: bool = False) -> None:
@@ -666,10 +672,12 @@ def _render_sync_status(syncing: bool = False) -> None:
             if not backend._is_nullish(settings_btn):
                 settings_btn.setAttribute("hidden", "")
         else:
+            sw_ready = not backend._is_nullish(getattr(window, "_sdSwReady", None))
+            suffix = " · Offline launch ready" if sw_ready else ""
             if last_synced_at:
-                settings_status.textContent = f"All changes synced ({last_synced_at})"
+                settings_status.textContent = f"All changes synced ({last_synced_at}){suffix}"
             else:
-                settings_status.textContent = "All changes synced"
+                settings_status.textContent = f"All changes synced{suffix}"
             if not backend._is_nullish(settings_btn):
                 settings_btn.setAttribute("hidden", "")
 
@@ -719,6 +727,8 @@ async def _sync_data(manual: bool = False, show_toast: bool = False) -> None:
 
     _sync_in_flight = True
     _pending_resume_sync = False
+    if manual and hasattr(active_backend, "reset_reachability"):
+        active_backend.reset_reachability()
     _set_refresh_buttons_spinning(True)
     _render_sync_status(syncing=True)
     try:
@@ -798,6 +808,8 @@ def _on_window_resume(event) -> None:
 
 
 def _on_window_online(event) -> None:
+    if active_backend is not None and hasattr(active_backend, "reset_reachability"):
+        active_backend.reset_reachability()
     _render_sync_status()
     _schedule_resume_sync(force=True)
 

@@ -10,11 +10,13 @@ Provides a single async interface with:
 
 import json
 import os
+import time
 
 import config
 import core
 
-_NETWORK_TIMEOUT_MS = 6000
+_NETWORK_TIMEOUT_MS = 4000
+_UNREACHABLE_COOLDOWN_MS = 8000
 _MAX_CACHED_EXPENSES = 1000
 _NETWORK_ERROR_MARKERS = (
     "failed to fetch",
@@ -187,6 +189,15 @@ def generate_uuid4() -> str:
 
         raw = bytes(random.getrandbits(8) for _ in range(16))
     return core.format_uuid4_from_bytes(raw)
+
+
+def _now_ms() -> int:
+    try:
+        from pyscript import window
+
+        return int(window.Date.now())
+    except Exception:
+        return int(time.time() * 1000)
 
 
 def _now_utc_iso(fallback_date: str = "2026-01-01") -> str:
@@ -614,6 +625,8 @@ class OfflineSyncBackend:
         self.mode = remote.mode
         self._active_user: User | None = None
         self._remote_reachable: bool = True
+        self._unreachable_until_ms: int = 0
+        self._last_observed_online: bool = True
         self._using_cache: bool = False
         self._last_sync_error: str | None = None
 
@@ -629,8 +642,43 @@ class OfflineSyncBackend:
     # -- Storage & Connectivity Helpers -------------------------------------
     def _is_online(self) -> bool:
         if self._online_getter is not None:
-            return bool(self._online_getter())
-        return _is_browser_online()
+            cur = bool(self._online_getter())
+        else:
+            cur = _is_browser_online()
+        if cur and not self._last_observed_online:
+            self._unreachable_until_ms = 0
+            self._remote_reachable = True
+        self._last_observed_online = cur
+        return cur
+
+    def reset_reachability(self) -> None:
+        """Clear transient fast-fail circuit breaker before a reconnect or manual refresh."""
+        self._unreachable_until_ms = 0
+        if self._is_online():
+            self._remote_reachable = True
+
+    def _mark_unreachable(self) -> None:
+        self._remote_reachable = False
+        self._unreachable_until_ms = _now_ms() + _UNREACHABLE_COOLDOWN_MS
+
+    def _mark_reachable(self) -> None:
+        self._remote_reachable = True
+        self._unreachable_until_ms = 0
+        self._using_cache = False
+
+    def _should_try_remote(self) -> bool:
+        if not self._is_online():
+            return False
+        return _now_ms() >= self._unreachable_until_ms
+
+    def _has_persisted_supabase_token(self) -> bool:
+        if self.mode != "supabase":
+            return False
+        # Derive project ref from SUPABASE_URL (https://<ref>.supabase.co)
+        host = config.SUPABASE_URL.split("//")[-1]
+        ref = host.split(".")[0]
+        raw = self._storage.getItem(f"sb-{ref}-auth-token")
+        return not _is_nullish(raw) and str(raw).strip() not in ("", "null", "undefined")
 
     def _auth_user_key(self) -> str:
         return f"splitdumb_auth_user_{self.mode}"
@@ -771,9 +819,10 @@ class OfflineSyncBackend:
         }
 
     async def flush_outbox(self) -> dict:
+        self.reset_reachability()
         outbox = self._load_outbox()
         if not self._is_online():
-            self._remote_reachable = False
+            self._mark_unreachable()
             return {
                 "flushed": 0,
                 "remaining": len(outbox),
@@ -792,7 +841,7 @@ class OfflineSyncBackend:
                     self._active_user = user
                     self._save_auth_user(user)
             except NetworkError:
-                self._remote_reachable = False
+                self._mark_unreachable()
                 return {
                     "flushed": 0,
                     "remaining": len(outbox),
@@ -841,10 +890,10 @@ class OfflineSyncBackend:
                 outbox.pop(0)
                 self._save_outbox(outbox)
                 flushed += 1
-                self._remote_reachable = True
+                self._mark_reachable()
                 self._last_sync_error = None
             except NetworkError:
-                self._remote_reachable = False
+                self._mark_unreachable()
                 return {
                     "flushed": flushed,
                     "remaining": len(outbox),
@@ -871,7 +920,7 @@ class OfflineSyncBackend:
             self._using_cache = not self._remote_reachable
             return user
 
-        if not self._is_online():
+        if not self._should_try_remote():
             self._remote_reachable = False
             cached = self._load_auth_user()
             if cached is not None:
@@ -881,13 +930,27 @@ class OfflineSyncBackend:
 
         try:
             user = await self._remote.get_user()
-            self._remote_reachable = True
-            self._using_cache = False
-            self._active_user = user
-            self._save_auth_user(user)
-            return user
+            if user is not None:
+                self._mark_reachable()
+                self._active_user = user
+                self._save_auth_user(user)
+                return user
+            # If GoTrue returned null while a token still exists in localStorage (e.g.
+            # expired JWT refresh failed silently offline), preserve cached user offline.
+            cached = self._load_auth_user()
+            if cached is not None and (
+                not self._is_online() or self._has_persisted_supabase_token()
+            ):
+                self._mark_unreachable()
+                self._active_user = cached
+                self._using_cache = True
+                return cached
+            self._mark_reachable()
+            self._active_user = None
+            self._save_auth_user(None)
+            return None
         except NetworkError:
-            self._remote_reachable = False
+            self._mark_unreachable()
             cached = self._load_auth_user()
             if cached is not None:
                 self._active_user = cached
@@ -900,8 +963,7 @@ class OfflineSyncBackend:
             raise AuthError("You appear to be offline. Connect to the internet to sign in.")
         user = await self._remote.sign_in(email, password)
         self._active_user = user
-        self._remote_reachable = True
-        self._using_cache = False
+        self._mark_reachable()
         self._save_auth_user(user)
         return user
 
@@ -920,17 +982,16 @@ class OfflineSyncBackend:
 
     # -- Profiles ------------------------------------------------------------
     async def get_profiles(self) -> list[dict]:
-        if self._is_online():
+        if self._should_try_remote():
             try:
                 profiles = await self._remote.get_profiles()
-                self._remote_reachable = True
-                self._using_cache = False
+                self._mark_reachable()
                 cache = self._load_cache()
                 cache["profiles"] = profiles
                 self._save_cache(cache)
                 return self._apply_profile_outbox(profiles)
             except NetworkError:
-                self._remote_reachable = False
+                self._mark_unreachable()
 
         self._using_cache = True
         cache = self._load_cache()
@@ -955,10 +1016,10 @@ class OfflineSyncBackend:
         self._save_cache(cache)
 
         outbox = self._load_outbox()
-        if not self._is_online() or outbox:
+        if not self._should_try_remote() or outbox:
             outbox = core.coalesce_outbox_base_currency(outbox, user_id, ccy)
             self._save_outbox(outbox)
-            if self._is_online():
+            if self._should_try_remote():
                 await self.flush_outbox()
             else:
                 self._remote_reachable = False
@@ -966,43 +1027,41 @@ class OfflineSyncBackend:
 
         try:
             await self._remote.update_base_currency(user_id, ccy)
-            self._remote_reachable = True
+            self._mark_reachable()
         except NetworkError:
-            self._remote_reachable = False
+            self._mark_unreachable()
             outbox = core.coalesce_outbox_base_currency(outbox, user_id, ccy)
             self._save_outbox(outbox)
 
     # -- Balances & Tags -----------------------------------------------------
     async def get_balances(self, user_id: str) -> list[dict]:
         outbox = self._load_outbox()
-        if self._is_online():
+        if self._should_try_remote():
             try:
                 server_balances = await self._remote.get_balances(user_id)
-                self._remote_reachable = True
-                self._using_cache = False
+                self._mark_reachable()
                 cache = self._load_cache()
                 cache["server_balances"] = server_balances
                 self._save_cache(cache)
                 return core.compute_effective_balances(server_balances, outbox, user_id)
             except NetworkError:
-                self._remote_reachable = False
+                self._mark_unreachable()
 
         self._using_cache = True
         cache = self._load_cache()
         return core.compute_effective_balances(cache["server_balances"], outbox, user_id)
 
     async def get_all_tags(self) -> list[str]:
-        if self._is_online():
+        if self._should_try_remote():
             try:
                 server_tags = await self._remote.get_all_tags()
-                self._remote_reachable = True
-                self._using_cache = False
+                self._mark_reachable()
                 cache = self._load_cache()
                 cache["server_tags"] = server_tags
                 self._save_cache(cache)
                 return core.compute_effective_tags(server_tags, self._effective_expenses())
             except NetworkError:
-                self._remote_reachable = False
+                self._mark_unreachable()
 
         self._using_cache = True
         cache = self._load_cache()
@@ -1010,11 +1069,10 @@ class OfflineSyncBackend:
 
     # -- Expenses (Reads) ----------------------------------------------------
     async def list_initial_expenses(self, since_date: str, min_limit: int = 25) -> list[dict]:
-        if self._is_online():
+        if self._should_try_remote():
             try:
                 rows = await self._remote.list_initial_expenses(since_date, min_limit=min_limit)
-                self._remote_reachable = True
-                self._using_cache = False
+                self._mark_reachable()
                 if len(rows) < min_limit:
                     self._merge_server_rows(rows, replace_all=True)
                 else:
@@ -1023,7 +1081,7 @@ class OfflineSyncBackend:
                     self._merge_server_rows(rows, replace_since=eff_since)
                 return self._slice_initial(self._effective_expenses(), since_date, min_limit)
             except NetworkError:
-                self._remote_reachable = False
+                self._mark_unreachable()
 
         self._using_cache = True
         return self._slice_initial(self._effective_expenses(), since_date, min_limit)
@@ -1036,14 +1094,13 @@ class OfflineSyncBackend:
         return all_rows[:min_limit]
 
     async def list_expenses_in_range(self, date_from: str, date_to: str) -> list[dict]:
-        if self._is_online():
+        if self._should_try_remote():
             try:
                 rows = await self._remote.list_expenses_in_range(date_from, date_to)
-                self._remote_reachable = True
-                self._using_cache = False
+                self._mark_reachable()
                 self._merge_server_rows(rows, replace_since=date_from, replace_until=date_to)
             except NetworkError:
-                self._remote_reachable = False
+                self._mark_unreachable()
                 self._using_cache = True
         else:
             self._using_cache = True
@@ -1059,13 +1116,13 @@ class OfflineSyncBackend:
             str(e.get("expense_date") or "") < before_date for e in self._effective_expenses()
         ):
             return True
-        if self._is_online():
+        if self._should_try_remote():
             try:
                 has_older = await self._remote.has_expenses_before(before_date)
-                self._remote_reachable = True
+                self._mark_reachable()
                 return has_older
             except NetworkError:
-                self._remote_reachable = False
+                self._mark_unreachable()
         return False
 
     async def query_analytics_expenses(
@@ -1076,7 +1133,7 @@ class OfflineSyncBackend:
         date_to: str = "",
     ) -> list[dict]:
         outbox = self._load_outbox()
-        if self._is_online():
+        if self._should_try_remote():
             try:
                 rows = await self._remote.query_analytics_expenses(
                     selected_tags=selected_tags,
@@ -1084,8 +1141,7 @@ class OfflineSyncBackend:
                     date_from=date_from,
                     date_to=date_to,
                 )
-                self._remote_reachable = True
-                self._using_cache = False
+                self._mark_reachable()
                 if rows:
                     self._merge_server_rows(rows)
                 if not outbox:
@@ -1099,7 +1155,7 @@ class OfflineSyncBackend:
                     date_to=date_to,
                 )
             except NetworkError:
-                self._remote_reachable = False
+                self._mark_unreachable()
 
         self._using_cache = True
         return core.filter_expenses_for_analytics(
@@ -1117,18 +1173,17 @@ class OfflineSyncBackend:
             if str(exp.get("id")) == eid and exp.get("_pending"):
                 return exp
 
-        if self._is_online():
+        if self._should_try_remote():
             try:
                 row = await self._remote.get_expense(eid)
-                self._remote_reachable = True
-                self._using_cache = False
+                self._mark_reachable()
                 if row is not None:
                     self._merge_server_rows([row])
                     return row
                 self._remove_cached_server_expense(eid)
                 return None
             except NetworkError:
-                self._remote_reachable = False
+                self._mark_unreachable()
 
         self._using_cache = True
         for exp in self._effective_expenses():
@@ -1150,11 +1205,11 @@ class OfflineSyncBackend:
             prepared.append(row)
 
         outbox = self._load_outbox()
-        if not self._is_online() or outbox:
+        if not self._should_try_remote() or outbox:
             for row in prepared:
                 outbox = core.coalesce_outbox_upsert(outbox, row)
             self._save_outbox(outbox)
-            if self._is_online():
+            if self._should_try_remote():
                 await self.flush_outbox()
             else:
                 self._remote_reachable = False
@@ -1166,13 +1221,12 @@ class OfflineSyncBackend:
 
         try:
             created = await self._remote.create_expenses(prepared, created_by=created_by)
-            self._remote_reachable = True
-            self._using_cache = False
+            self._mark_reachable()
             if created:
                 self._merge_server_rows(created)
             return created
         except NetworkError:
-            self._remote_reachable = False
+            self._mark_unreachable()
             for row in prepared:
                 outbox = core.coalesce_outbox_upsert(outbox, row)
             self._save_outbox(outbox)
@@ -1184,10 +1238,10 @@ class OfflineSyncBackend:
         base_row = self._find_cached_server_expense(eid)
         outbox = self._load_outbox()
 
-        if not self._is_online() or outbox:
+        if not self._should_try_remote() or outbox:
             outbox = core.coalesce_outbox_update(outbox, eid, clean, base_row=base_row)
             self._save_outbox(outbox)
-            if self._is_online():
+            if self._should_try_remote():
                 await self.flush_outbox()
             else:
                 self._remote_reachable = False
@@ -1202,12 +1256,11 @@ class OfflineSyncBackend:
 
         try:
             updated = await self._remote.update_expense(eid, clean)
-            self._remote_reachable = True
-            self._using_cache = False
+            self._mark_reachable()
             self._merge_server_rows([updated])
             return updated
         except NetworkError:
-            self._remote_reachable = False
+            self._mark_unreachable()
             outbox = core.coalesce_outbox_update(outbox, eid, clean, base_row=base_row)
             self._save_outbox(outbox)
             merged = dict(base_row or {})
@@ -1221,10 +1274,10 @@ class OfflineSyncBackend:
         base_row = self._find_cached_server_expense(eid)
         outbox = self._load_outbox()
 
-        if not self._is_online() or outbox:
+        if not self._should_try_remote() or outbox:
             outbox = core.coalesce_outbox_delete(outbox, eid, base_row=base_row)
             self._save_outbox(outbox)
-            if self._is_online():
+            if self._should_try_remote():
                 await self.flush_outbox()
             else:
                 self._remote_reachable = False
@@ -1232,11 +1285,10 @@ class OfflineSyncBackend:
 
         try:
             await self._remote.delete_expense(eid)
-            self._remote_reachable = True
-            self._using_cache = False
+            self._mark_reachable()
             self._remove_cached_server_expense(eid)
         except NetworkError:
-            self._remote_reachable = False
+            self._mark_unreachable()
             outbox = core.coalesce_outbox_delete(outbox, eid, base_row=base_row)
             self._save_outbox(outbox)
 

@@ -20,15 +20,27 @@
     <link
         rel="stylesheet"
         href="https://cdn.jsdelivr.net/npm/@picocss/pico@2/css/pico.min.css"
+        crossorigin="anonymous"
     />
     <link rel="stylesheet" href="./style.css" />
 
     <!-- Supabase JS v2 (UMD -> window.supabase) -->
-    <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+    <script
+        src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"
+        crossorigin="anonymous"
+    ></script>
 
     <!-- PyScript (MicroPython runtime) -->
-    <link rel="stylesheet" href="https://pyscript.net/releases/2026.7.2/core.css" />
-    <script type="module" src="https://pyscript.net/releases/2026.7.2/core.js"></script>
+    <link
+        rel="stylesheet"
+        href="https://pyscript.net/releases/2026.7.2/core.css"
+        crossorigin="anonymous"
+    />
+    <script
+        type="module"
+        src="https://pyscript.net/releases/2026.7.2/core.js"
+        crossorigin="anonymous"
+    ></script>
 </head>
 <body data-screen="expenses">
     <div id="local-mode-banner" class="local-banner" hidden>
@@ -545,6 +557,7 @@
             const warmRuntimeAssets = () => {
                 navigator.serviceWorker.ready
                     .then((reg) => {
+                        window._sdSwReady = true;
                         const target = reg.active || navigator.serviceWorker.controller;
                         if (!target || typeof performance === "undefined") return;
                         const urls = performance
@@ -560,10 +573,16 @@
             navigator.serviceWorker
                 .register("./sw.js", { scope: "./" })
                 .then(() => {
-                    window.addEventListener("load", () => {
+                    if (document.readyState === "complete") {
                         warmRuntimeAssets();
-                        setTimeout(warmRuntimeAssets, 3000);
-                    });
+                        setTimeout(warmRuntimeAssets, 2000);
+                    } else {
+                        window.addEventListener("load", () => {
+                            warmRuntimeAssets();
+                            setTimeout(warmRuntimeAssets, 2000);
+                        });
+                    }
+                    window.addEventListener("mpy:ready", warmRuntimeAssets);
                     window.addEventListener("py:ready", warmRuntimeAssets);
                 })
                 .catch(() => {});
