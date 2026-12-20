@@ -42,6 +42,7 @@ _sync_in_flight: bool = False
 _last_sync_ms: int = 0
 _pending_resume_sync: bool = False
 _auto_sync_task = None
+_retry_task = None
 _event_proxies: list = []
 
 # Toast state (global task ref prevents MicroPython GC of in-flight sleep)
@@ -221,6 +222,7 @@ def _show_top_view(view_id: str) -> None:
     nav = _el("#app-nav")
     boot_wrap = _el("#boot-status-wrap")
     user_pill = _el("#header-user-pill")
+    sync_pill = _el("#sync-status-pill")
     if view_id == "app-view":
         nav.removeAttribute("hidden")
         boot_wrap.setAttribute("hidden", "")
@@ -229,6 +231,8 @@ def _show_top_view(view_id: str) -> None:
         nav.setAttribute("hidden", "")
         boot_wrap.removeAttribute("hidden")
         user_pill.setAttribute("hidden", "")
+        if not backend._is_nullish(sync_pill):
+            sync_pill.setAttribute("hidden", "")
 
 
 def _show_screen(screen: str, scroll_top: bool = True) -> None:
@@ -378,7 +382,13 @@ def _split_badge_text(exp: dict, is_settle: bool) -> str:
 def _build_expense_row_el(exp: dict, today: str, day_dd: str, short_mon: str):
     row = document.createElement("div")
     is_settle = bool(exp.get("is_settlement")) or (core.SETTLEMENT_TAG in (exp.get("tags") or []))
-    row.className = "expense-row" + (" is-settlement" if is_settle else "")
+    is_pending = bool(exp.get("_pending"))
+    row_cls = "expense-row"
+    if is_settle:
+        row_cls += " is-settlement"
+    if is_pending:
+        row_cls += " is-pending"
+    row.className = row_cls
     row.setAttribute("data-expense-id", str(exp["id"]))
 
     tile = document.createElement("div")
@@ -418,6 +428,11 @@ def _build_expense_row_el(exp: dict, today: str, day_dd: str, short_mon: str):
         sb.className = "split-mini-badge"
         sb.textContent = split_badge
         meta.appendChild(sb)
+    if is_pending:
+        pb = document.createElement("span")
+        pb.className = "pending-mini-badge"
+        pb.textContent = "Pending"
+        meta.appendChild(pb)
     main.appendChild(meta)
 
     tags = exp.get("tags") or []
@@ -561,6 +576,7 @@ async def _refresh_home(preserve_older: bool = False) -> None:
     )
     await _update_pagination_controls()
     _render_settings()
+    _render_sync_status()
     _last_sync_ms = _now_ms()
     _pending_resume_sync = False
 
@@ -577,51 +593,192 @@ def _set_refresh_buttons_spinning(spinning: bool) -> None:
             btn.classList.remove("is-spinning")
 
 
+def _backend_sync_status() -> dict:
+    if active_backend is not None and hasattr(active_backend, "get_sync_status"):
+        return active_backend.get_sync_status()
+    return {
+        "online": _is_browser_online(),
+        "pending_count": 0,
+        "using_cache": False,
+        "last_synced_at": "",
+        "last_error": None,
+    }
+
+
+def _backend_has_pending() -> bool:
+    if active_backend is not None and hasattr(active_backend, "has_pending_changes"):
+        return bool(active_backend.has_pending_changes())
+    return False
+
+
+def _render_sync_status(syncing: bool = False) -> None:
+    pill = _el("#sync-status-pill")
+    text_el = _el("#sync-status-text")
+    settings_status = _el("#settings-sync-status")
+    settings_btn = _el("#settings-sync-btn")
+
+    st = _backend_sync_status()
+    pending = int(st.get("pending_count", 0))
+    online = bool(st.get("online", True))
+    last_error = st.get("last_error")
+    last_synced_at = str(st.get("last_synced_at") or "")
+
+    if not backend._is_nullish(pill) and not backend._is_nullish(text_el):
+        if current_user is None:
+            pill.setAttribute("hidden", "")
+        elif syncing and pending > 0:
+            pill.className = "sync-pill is-syncing"
+            text_el.textContent = "Syncing…"
+            pill.removeAttribute("hidden")
+        elif last_error:
+            pill.className = "sync-pill is-error"
+            text_el.textContent = f"{pending} sync error" if pending > 0 else "Sync error"
+            pill.removeAttribute("hidden")
+        elif not online and pending > 0:
+            pill.className = "sync-pill is-offline"
+            text_el.textContent = f"Offline · {pending}"
+            pill.removeAttribute("hidden")
+        elif not online:
+            pill.className = "sync-pill is-offline"
+            text_el.textContent = "Offline"
+            pill.removeAttribute("hidden")
+        elif pending > 0:
+            pill.className = "sync-pill is-pending"
+            text_el.textContent = f"{pending} pending"
+            pill.removeAttribute("hidden")
+        else:
+            pill.setAttribute("hidden", "")
+
+    if not backend._is_nullish(settings_status):
+        word = "change" if pending == 1 else "changes"
+        if pending > 0:
+            if last_error:
+                settings_status.textContent = f"{pending} {word} pending · {last_error}"
+            elif not online:
+                settings_status.textContent = f"Offline · {pending} {word} queued on this device"
+            else:
+                settings_status.textContent = f"{pending} {word} waiting to sync"
+            if not backend._is_nullish(settings_btn):
+                settings_btn.disabled = syncing or not _is_browser_online()
+                settings_btn.removeAttribute("hidden")
+        elif not online:
+            settings_status.textContent = "Offline · showing saved data"
+            if not backend._is_nullish(settings_btn):
+                settings_btn.setAttribute("hidden", "")
+        else:
+            if last_synced_at:
+                settings_status.textContent = f"All changes synced ({last_synced_at})"
+            else:
+                settings_status.textContent = "All changes synced"
+            if not backend._is_nullish(settings_btn):
+                settings_btn.setAttribute("hidden", "")
+
+    if current_user is not None and pending > 0:
+        _ensure_pending_retry_loop()
+
+
+async def _pending_retry_loop() -> None:
+    global _retry_task
+    try:
+        while current_user is not None and _backend_has_pending():
+            await asyncio.sleep(15)
+            if current_user is None or not _backend_has_pending():
+                break
+            vis = str(getattr(document, "visibilityState", "visible"))
+            if (
+                vis != "hidden"
+                and not _sync_in_flight
+                and not _is_editing_or_modal_open()
+                and _is_browser_online()
+            ):
+                await _sync_data(manual=False, show_toast=False)
+    finally:
+        _retry_task = None
+
+
+def _ensure_pending_retry_loop() -> None:
+    global _retry_task
+    if _retry_task is None:
+        _retry_task = asyncio.create_task(_pending_retry_loop())
+
+
 async def _sync_data(manual: bool = False, show_toast: bool = False) -> None:
-    """Refresh balances, feed, tags, and (if active) analytics safely without losing scroll/form."""
+    """Flush queued offline writes, then refresh balances, feed, tags, and analytics safely."""
     global _sync_in_flight, _pending_resume_sync
     if current_user is None or active_backend is None:
         return
     if _sync_in_flight:
         return
     if not manual:
-        if _is_editing_or_modal_open() or not _is_browser_online():
+        if _is_editing_or_modal_open():
             _pending_resume_sync = True
+            return
+        if not _is_browser_online():
+            _render_sync_status()
             return
 
     _sync_in_flight = True
     _pending_resume_sync = False
     _set_refresh_buttons_spinning(True)
+    _render_sync_status(syncing=True)
     try:
+        flush_res = {"flushed": 0, "remaining": 0, "online": _is_browser_online(), "error": None}
+        if hasattr(active_backend, "flush_outbox"):
+            flush_res = await active_backend.flush_outbox()
+
         await _refresh_home(preserve_older=True)
         if active_screen == "analytics":
             _render_analytics_tag_picker()
             await _run_analytics()
-        if show_toast:
-            _show_toast("Up to date")
+
+        flushed = int(flush_res.get("flushed", 0))
+        sync_err = flush_res.get("error")
+        if sync_err:
+            _set_app_error(f"Sync failed: {sync_err}")
+        elif flushed > 0:
+            word = "change" if flushed == 1 else "changes"
+            _show_toast(f"Synced {flushed} offline {word}")
+        elif show_toast:
+            st = _backend_sync_status()
+            if not st.get("online", True):
+                pending = int(st.get("pending_count", 0))
+                if pending > 0:
+                    _show_toast(f"Offline · {pending} queued")
+                else:
+                    _show_toast("Offline · showing saved data")
+            else:
+                _show_toast("Up to date")
     except Exception as exc:
         _set_app_error(f"Failed to refresh data: {exc}")
         _clear_loading_spinners_on_error()
     finally:
         _sync_in_flight = False
         _set_refresh_buttons_spinning(False)
+        _render_sync_status(syncing=False)
 
 
 def _schedule_resume_sync(force: bool = False) -> None:
     global _auto_sync_task, _pending_resume_sync
     if current_user is None or active_backend is None or _sync_in_flight:
         return
-    if not force and not core.should_auto_refresh(_now_ms(), _last_sync_ms):
+    has_pending = _backend_has_pending()
+    if not force and not has_pending and not core.should_auto_refresh(_now_ms(), _last_sync_ms):
         return
     if _is_editing_or_modal_open() or not _is_browser_online():
         _pending_resume_sync = True
+        _render_sync_status()
         return
     _auto_sync_task = asyncio.create_task(_sync_data(manual=False, show_toast=False))
 
 
 def _flush_pending_resume_sync() -> None:
     global _auto_sync_task
-    if _pending_resume_sync and not _is_editing_or_modal_open() and not _sync_in_flight:
+    if (
+        (_pending_resume_sync or _backend_has_pending())
+        and not _is_editing_or_modal_open()
+        and not _sync_in_flight
+        and _is_browser_online()
+    ):
         _auto_sync_task = asyncio.create_task(_sync_data(manual=False, show_toast=False))
 
 
@@ -641,7 +798,12 @@ def _on_window_resume(event) -> None:
 
 
 def _on_window_online(event) -> None:
+    _render_sync_status()
     _schedule_resume_sync(force=True)
+
+
+def _on_window_offline(event) -> None:
+    _render_sync_status()
 
 
 def _on_window_storage(event) -> None:
@@ -669,6 +831,7 @@ def _register_global_listeners() -> None:
     _add_listener(win, "pageshow", _on_window_resume)
     _add_listener(win, "focus", _on_window_resume)
     _add_listener(win, "online", _on_window_online)
+    _add_listener(win, "offline", _on_window_offline)
     _add_listener(win, "storage", _on_window_storage)
 
 
@@ -1283,11 +1446,26 @@ async def _enter_signed_in(user: backend.User) -> None:
     _render_header_user()
     _show_top_view("app-view")
     _show_screen("expenses")
+    _render_sync_status()
     try:
+        flushed = 0
+        if (
+            hasattr(active_backend, "flush_outbox")
+            and _backend_has_pending()
+            and _is_browser_online()
+        ):
+            res = await active_backend.flush_outbox()
+            flushed = int(res.get("flushed", 0))
+            if res.get("error"):
+                _set_app_error(f"Sync failed: {res['error']}")
         await _refresh_home()
+        if flushed > 0:
+            word = "change" if flushed == 1 else "changes"
+            _show_toast(f"Synced {flushed} offline {word}")
     except Exception as exc:
         _set_app_error(f"Failed to load data: {exc}")
         _clear_loading_spinners_on_error()
+        _render_sync_status()
 
 
 def _enter_signed_out() -> None:
@@ -1350,6 +1528,8 @@ async def on_login(event) -> None:
 
 @when("click", "#expenses-refresh-btn")
 @when("click", "#analytics-refresh-btn")
+@when("click", "#sync-status-pill")
+@when("click", "#settings-sync-btn")
 async def on_manual_refresh(event) -> None:
     event.preventDefault()
     await _sync_data(manual=True, show_toast=True)
@@ -1554,10 +1734,13 @@ async def on_expense_save(event) -> None:
             "is_settlement": editing_is_settlement,
         }
 
+        saved_offline = False
         if editing_expense_id is None:
-            await active_backend.create_expenses([payload], created_by=current_user.id)
+            created = await active_backend.create_expenses([payload], created_by=current_user.id)
+            saved_offline = any(bool(r.get("_pending")) for r in (created or []))
         else:
-            await active_backend.update_expense(editing_expense_id, payload)
+            updated = await active_backend.update_expense(editing_expense_id, payload)
+            saved_offline = bool((updated or {}).get("_pending"))
 
         last_used_currency = currency
         _show_screen(return_screen)
@@ -1565,7 +1748,10 @@ async def on_expense_save(event) -> None:
         if return_screen == "analytics":
             _render_analytics_tag_picker()
             await _run_analytics()
-        _show_toast("Changes saved" if was_edit else "Expense added")
+        if saved_offline:
+            _show_toast("Saved offline · will sync when online")
+        else:
+            _show_toast("Changes saved" if was_edit else "Expense added")
     except Exception as exc:
         err_el.textContent = str(exc)
         err_el.removeAttribute("hidden")
@@ -1590,7 +1776,11 @@ async def on_expense_delete(event) -> None:
         if return_screen == "analytics":
             _render_analytics_tag_picker()
             await _run_analytics()
-        _show_toast("Entry deleted")
+        st = _backend_sync_status()
+        if not st.get("online", True):
+            _show_toast("Deleted offline · will sync when online")
+        else:
+            _show_toast("Entry deleted")
     except Exception as exc:
         err_el = _el("#form-error")
         err_el.textContent = f"Delete failed: {exc}"
@@ -1649,13 +1839,18 @@ async def on_settle_confirm(event) -> None:
             now_iso_minute=_now_iso_minute(),
             expense_date=_today_iso(),
         )
+        saved_offline = False
         if entries:
-            await active_backend.create_expenses(entries, created_by=current_user.id)
+            created = await active_backend.create_expenses(entries, created_by=current_user.id)
+            saved_offline = any(bool(r.get("_pending")) for r in (created or []))
         _pending_resume_sync = False
         _el("#settle-dialog").close()
         await _refresh_home()
         settled_ccys = ", ".join(selected)
-        _show_toast(f"Settled {settled_ccys}")
+        if saved_offline:
+            _show_toast(f"Settled {settled_ccys} (offline · will sync)")
+        else:
+            _show_toast(f"Settled {settled_ccys}")
     except Exception as exc:
         err_el.textContent = f"Settlement failed: {exc}"
         err_el.removeAttribute("hidden")
@@ -1726,7 +1921,12 @@ async def on_base_currency_change(event) -> None:
         await _refresh_fx()
         _render_balances()
         _render_settings()
-        _show_toast(f"Base currency set to {new_base}")
+        _render_sync_status()
+        st = _backend_sync_status()
+        if not st.get("online", True):
+            _show_toast(f"Base currency set to {new_base} (offline · will sync)")
+        else:
+            _show_toast(f"Base currency set to {new_base}")
     except Exception as exc:
         _set_app_error(f"Could not save base currency: {exc}")
 
@@ -1742,6 +1942,14 @@ async def on_local_user_change(event) -> None:
 
 @when("click", "#signout-btn")
 async def on_sign_out(event) -> None:
+    pending = int(_backend_sync_status().get("pending_count", 0))
+    if pending > 0:
+        word = "change" if pending == 1 else "changes"
+        if not _win().confirm(
+            f"You have {pending} unsynced {word} stored on this device. "
+            "Signing out will discard them. Sign out anyway?"
+        ):
+            return
     btn = _el("#signout-btn")
     btn.disabled = True
     btn.setAttribute("aria-busy", "true")

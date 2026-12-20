@@ -142,6 +142,11 @@ class _FakePostgrestBuilder:
         self._payload = payload
         return self
 
+    def upsert(self, payload, opts: dict | None = None):
+        self._op = "upsert"
+        self._payload = payload
+        return self
+
     def update(self, payload):
         self._op = "update"
         self._payload = payload
@@ -186,13 +191,18 @@ class _FakePostgrestBuilder:
 
     def _execute(self):
         rows = self._store[self._table]
-        if self._op == "insert":
+        if self._op in ("insert", "upsert"):
             inserted = []
+            by_id = {r.get("id"): idx for idx, r in enumerate(rows) if r.get("id")}
             for idx, item in enumerate(self._payload):
                 row = dict(item)
                 row.setdefault("id", f"sb-{len(rows) + idx + 1}")
                 row.setdefault("created_at", f"{row.get('expense_date', '2026-01-01')}T10:00:00Z")
-                rows.append(row)
+                if self._op == "upsert" and row["id"] in by_id:
+                    rows[by_id[row["id"]]] = row
+                else:
+                    by_id[row["id"]] = len(rows)
+                    rows.append(row)
                 inserted.append(dict(row))
             return _JsObj(data=inserted if self._want_rows else None, error=None)
 
@@ -331,3 +341,302 @@ def test_supabase_backend_never_uses_from_underscore_and_matches_contract() -> N
     assert asyncio.run(sb.get_user()) is None
     signed_back = asyncio.run(sb.sign_in(u1["email"], "pw"))
     assert signed_back.id == u1["id"]
+
+
+class _ToggleableRemote:
+    """Wraps a real backend and raises NetworkError whenever online=False."""
+
+    def __init__(self, inner) -> None:
+        self._inner = inner
+        self.mode = inner.mode
+        self.online = True
+
+    def _guard(self) -> None:
+        if not self.online:
+            raise backend.NetworkError("TypeError: Failed to fetch")
+
+    async def get_user(self):
+        self._guard()
+        return await self._inner.get_user()
+
+    async def sign_in(self, email: str, password: str):
+        self._guard()
+        return await self._inner.sign_in(email, password)
+
+    async def sign_out(self):
+        self._guard()
+        return await self._inner.sign_out()
+
+    async def get_profiles(self):
+        self._guard()
+        return await self._inner.get_profiles()
+
+    async def update_base_currency(self, user_id: str, base_currency: str):
+        self._guard()
+        return await self._inner.update_base_currency(user_id, base_currency)
+
+    async def get_balances(self, user_id: str):
+        self._guard()
+        return await self._inner.get_balances(user_id)
+
+    async def get_all_tags(self):
+        self._guard()
+        return await self._inner.get_all_tags()
+
+    async def list_initial_expenses(self, since_date: str, min_limit: int = 25):
+        self._guard()
+        return await self._inner.list_initial_expenses(since_date, min_limit=min_limit)
+
+    async def list_expenses_in_range(self, date_from: str, date_to: str):
+        self._guard()
+        return await self._inner.list_expenses_in_range(date_from, date_to)
+
+    async def has_expenses_before(self, before_date: str):
+        self._guard()
+        return await self._inner.has_expenses_before(before_date)
+
+    async def query_analytics_expenses(
+        self, selected_tags, tag_mode="and", date_from="", date_to=""
+    ):
+        self._guard()
+        return await self._inner.query_analytics_expenses(
+            selected_tags=selected_tags,
+            tag_mode=tag_mode,
+            date_from=date_from,
+            date_to=date_to,
+        )
+
+    async def get_expense(self, expense_id: str):
+        self._guard()
+        return await self._inner.get_expense(expense_id)
+
+    async def create_expenses(self, entries, created_by: str):
+        self._guard()
+        return await self._inner.create_expenses(entries, created_by=created_by)
+
+    async def update_expense(self, expense_id: str, updates: dict):
+        self._guard()
+        return await self._inner.update_expense(expense_id, updates)
+
+    async def delete_expense(self, expense_id: str):
+        self._guard()
+        return await self._inner.delete_expense(expense_id)
+
+
+def test_offline_sync_backend_full_offline_crud_settlement_and_reconnect() -> None:
+    u1 = config.LOCAL_MOCK_USERS[0]
+    u2 = config.LOCAL_MOCK_USERS[1]
+    fake_client = _FakeJsSupabaseClient([u1, u2], active_user_id=u1["id"])
+    sb = backend.SupabaseBackend(client=fake_client)
+    remote = _ToggleableRemote(sb)
+    storage = MemoryStorage()
+
+    sync_be = backend.OfflineSyncBackend(
+        remote=remote,
+        storage=storage,
+        online_getter=lambda: remote.online,
+    )
+
+    # 1. Online boot + seed one synced expense
+    user = asyncio.run(sync_be.get_user())
+    assert user is not None and user.id == u1["id"]
+    asyncio.run(sync_be.get_profiles())
+    seeded = asyncio.run(
+        sync_be.create_expenses(
+            [
+                {
+                    "title": "Hotel",
+                    "amount_cents": 20000,
+                    "currency": "EUR",
+                    "paid_by": u1["id"],
+                    "split_mode": "equal",
+                    "other_share_bps": 5000,
+                    "owed_cents": 10000,
+                    "expense_date": "2026-12-18",
+                    "tags": ["travel"],
+                    "is_settlement": False,
+                }
+            ],
+            created_by=u1["id"],
+        )
+    )
+    seeded_id = seeded[0]["id"]
+    assert asyncio.run(sync_be.get_balances(u1["id"])) == [{"currency": "EUR", "net_cents": 10000}]
+    assert len(asyncio.run(sync_be.list_initial_expenses("2026-12-01"))) == 1
+    assert asyncio.run(sync_be.get_all_tags()) == ["travel"]
+
+    # 2. Go offline and simulate cold restart (fresh OfflineSyncBackend reading same storage)
+    remote.online = False
+    cold_be = backend.OfflineSyncBackend(
+        remote=remote,
+        storage=storage,
+        online_getter=lambda: remote.online,
+    )
+    offline_user = asyncio.run(cold_be.get_user())
+    assert offline_user is not None and offline_user.id == u1["id"]
+    assert len(asyncio.run(cold_be.get_profiles())) == 2
+    assert asyncio.run(cold_be.get_balances(u1["id"])) == [{"currency": "EUR", "net_cents": 10000}]
+
+    # 3. Create expense offline, edit it offline (coalesced), create & delete another offline
+    created_off = asyncio.run(
+        cold_be.create_expenses(
+            [
+                {
+                    "title": "Mountain Hut",
+                    "amount_cents": 14000,
+                    "currency": "RON",
+                    "paid_by": u1["id"],
+                    "split_mode": "equal",
+                    "other_share_bps": 5000,
+                    "owed_cents": 7000,
+                    "expense_date": "2026-12-19",
+                    "tags": ["trip", "food"],
+                    "is_settlement": False,
+                }
+            ],
+            created_by=u1["id"],
+        )
+    )
+    assert created_off[0].get("_pending") is True
+    off_id = created_off[0]["id"]
+
+    asyncio.run(
+        cold_be.update_expense(
+            off_id,
+            {"title": "Mountain Hut Lunch", "amount_cents": 16000, "owed_cents": 8000},
+        )
+    )
+    temp_off = asyncio.run(
+        cold_be.create_expenses(
+            [
+                {
+                    "title": "Accidental",
+                    "amount_cents": 1000,
+                    "currency": "RON",
+                    "paid_by": u1["id"],
+                    "split_mode": "equal",
+                    "other_share_bps": 5000,
+                    "owed_cents": 500,
+                    "expense_date": "2026-12-19",
+                    "tags": [],
+                    "is_settlement": False,
+                }
+            ],
+            created_by=u1["id"],
+        )
+    )
+    asyncio.run(cold_be.delete_expense(temp_off[0]["id"]))
+    assert cold_be.pending_count() == 1
+
+    # 4. Edit previously synced expense offline + settle RON offline
+    asyncio.run(
+        cold_be.update_expense(
+            seeded_id, {"title": "Hotel Updated", "amount_cents": 18000, "owed_cents": 9000}
+        )
+    )
+    bal_before_settle = asyncio.run(cold_be.get_balances(u1["id"]))
+    assert bal_before_settle == [
+        {"currency": "EUR", "net_cents": 9000},
+        {"currency": "RON", "net_cents": 8000},
+    ]
+
+    import core
+
+    settle_entries = core.build_settlement_entries(
+        balances=bal_before_settle,
+        selected_currencies=["RON"],
+        me_id=u1["id"],
+        partner_id=u2["id"],
+        now_iso_minute="2026-12-19T14:00",
+        expense_date="2026-12-19",
+    )
+    asyncio.run(cold_be.create_expenses(settle_entries, created_by=u1["id"]))
+    assert cold_be.pending_count() == 3
+    assert asyncio.run(cold_be.get_balances(u1["id"])) == [{"currency": "EUR", "net_cents": 9000}]
+    assert "food" in asyncio.run(cold_be.get_all_tags())
+
+    # Offline analytics works and excludes settlements by default
+    trip_rows = asyncio.run(cold_be.query_analytics_expenses(["trip"], tag_mode="and"))
+    assert len(trip_rows) == 1 and trip_rows[0]["title"] == "Mountain Hut Lunch"
+
+    # 5. Reconnect and flush outbox
+    remote.online = True
+    flush_res = asyncio.run(cold_be.flush_outbox())
+    assert flush_res["flushed"] == 3
+    assert flush_res["remaining"] == 0
+    assert flush_res["error"] is None
+    assert cold_be.pending_count() == 0
+
+    # Verify authoritative remote Supabase state matches to the cent (zero duplicates)
+    assert asyncio.run(sb.get_balances(u1["id"])) == [{"currency": "EUR", "net_cents": 9000}]
+    all_remote = asyncio.run(sb.list_initial_expenses("2026-01-01", min_limit=50))
+    assert len(all_remote) == 3
+    assert sorted(r["title"] for r in all_remote) == [
+        "Hotel Updated",
+        "Mountain Hut Lunch",
+        "settle-2026-12-19T14:00",
+    ]
+
+
+def test_offline_sync_handles_idempotent_retry_and_partner_delete() -> None:
+    u1 = config.LOCAL_MOCK_USERS[0]
+    u2 = config.LOCAL_MOCK_USERS[1]
+    fake_client = _FakeJsSupabaseClient([u1, u2], active_user_id=u1["id"])
+    sb = backend.SupabaseBackend(client=fake_client)
+    remote = _ToggleableRemote(sb)
+    storage = MemoryStorage()
+    sync_be = backend.OfflineSyncBackend(
+        remote=remote, storage=storage, online_getter=lambda: remote.online
+    )
+
+    asyncio.run(sync_be.get_user())
+    seeded = asyncio.run(
+        sync_be.create_expenses(
+            [
+                {
+                    "title": "Shared Bill",
+                    "amount_cents": 5000,
+                    "currency": "EUR",
+                    "paid_by": u1["id"],
+                    "split_mode": "equal",
+                    "other_share_bps": 5000,
+                    "owed_cents": 2500,
+                    "expense_date": "2026-12-18",
+                    "tags": [],
+                    "is_settlement": False,
+                }
+            ],
+            created_by=u1["id"],
+        )
+    )
+    seeded_id = seeded[0]["id"]
+
+    # Go offline, edit seeded expense, while partner deletes it remotely
+    remote.online = False
+    asyncio.run(sync_be.update_expense(seeded_id, {"title": "Edited Offline"}))
+    asyncio.run(sb.delete_expense(seeded_id))
+
+    # Reconnect: stale update drops cleanly instead of deadlocking the queue
+    remote.online = True
+    res = asyncio.run(sync_be.flush_outbox())
+    assert res["remaining"] == 0 and res["error"] is None
+
+    # Idempotent upsert: sending the same client UUID twice never duplicates
+    dup_id = backend.generate_uuid4()
+    entry = {
+        "id": dup_id,
+        "title": "Idempotent Lunch",
+        "amount_cents": 3000,
+        "currency": "EUR",
+        "paid_by": u1["id"],
+        "split_mode": "equal",
+        "other_share_bps": 5000,
+        "owed_cents": 1500,
+        "expense_date": "2026-12-19",
+        "tags": [],
+        "is_settlement": False,
+    }
+    asyncio.run(sb.create_expenses([entry], created_by=u1["id"]))
+    asyncio.run(sb.create_expenses([entry], created_by=u1["id"]))
+    rows = asyncio.run(sb.list_initial_expenses("2026-01-01", min_limit=50))
+    assert len(rows) == 1 and rows[0]["id"] == dup_id

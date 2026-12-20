@@ -206,3 +206,120 @@ def test_sync_cooldown() -> None:
     assert core.should_auto_refresh(1000, 0) is True
     assert core.should_auto_refresh(2000, 1000, cooldown_ms=1500) is False
     assert core.should_auto_refresh(2500, 1000, cooldown_ms=1500) is True
+
+
+def test_uuid4_formatting() -> None:
+    uid = core.format_uuid4_from_bytes(bytes(range(16)))
+    assert len(uid) == 36
+    parts = uid.split("-")
+    assert [len(p) for p in parts] == [8, 4, 4, 4, 12]
+    assert parts[2][0] == "4"
+    assert parts[3][0] in ("8", "9", "a", "b")
+    with pytest.raises(ValueError):
+        core.format_uuid4_from_bytes(b"short")
+
+
+def test_outbox_coalescing_and_exact_balance_overlay() -> None:
+    u1, u2 = "u1", "u2"
+    synced_e1 = {
+        "id": "e1",
+        "title": "Groceries",
+        "amount_cents": 10000,
+        "currency": "EUR",
+        "paid_by": u1,
+        "split_mode": "equal",
+        "other_share_bps": 5000,
+        "owed_cents": 5000,
+        "expense_date": "2026-12-10",
+        "created_at": "2026-12-10T10:00:00Z",
+        "tags": ["food"],
+        "is_settlement": False,
+    }
+    synced_e2 = {
+        "id": "e2",
+        "title": "Taxi",
+        "amount_cents": 4000,
+        "currency": "RON",
+        "paid_by": u2,
+        "split_mode": "equal",
+        "other_share_bps": 5000,
+        "owed_cents": 2000,
+        "expense_date": "2026-12-11",
+        "created_at": "2026-12-11T10:00:00Z",
+        "tags": ["transport"],
+        "is_settlement": False,
+    }
+    server_rows = [synced_e1, synced_e2]
+    server_balances = core.compute_balances(server_rows, u1)
+
+    outbox: list[dict] = []
+    # 1. Create offline expense e3, then edit it offline -> coalesces into 1 upsert
+    e3 = {
+        "id": "e3",
+        "title": "Coffee",
+        "amount_cents": 2000,
+        "currency": "RON",
+        "paid_by": u1,
+        "split_mode": "equal",
+        "other_share_bps": 5000,
+        "owed_cents": 1000,
+        "expense_date": "2026-12-12",
+        "created_at": "2026-12-12T08:00:00Z",
+        "tags": ["coffee"],
+        "is_settlement": False,
+    }
+    outbox = core.coalesce_outbox_upsert(outbox, e3)
+    outbox = core.coalesce_outbox_update(
+        outbox, "e3", {"title": "Specialty Coffee", "amount_cents": 3000, "owed_cents": 1500}
+    )
+    assert len(outbox) == 1 and outbox[0]["op"] == "upsert"
+    assert outbox[0]["row"]["title"] == "Specialty Coffee"
+
+    # 2. Create offline expense e4, then delete it offline -> removed from outbox completely
+    e4 = dict(e3, id="e4", title="Oops")
+    outbox = core.coalesce_outbox_upsert(outbox, e4)
+    assert len(outbox) == 2
+    outbox = core.coalesce_outbox_delete(outbox, "e4")
+    assert len(outbox) == 1
+
+    # 3. Edit synced e1 (change currency EUR -> USD and amount), then edit again -> 1 update op
+    outbox = core.coalesce_outbox_update(
+        outbox,
+        "e1",
+        {"currency": "USD", "amount_cents": 8000, "owed_cents": 4000},
+        base_row=synced_e1,
+    )
+    outbox = core.coalesce_outbox_update(
+        outbox, "e1", {"title": "Market USD", "tags": ["food", "travel"]}, base_row=synced_e1
+    )
+    assert len(outbox) == 2 and outbox[1]["op"] == "update"
+
+    # 4. Edit then delete synced e2 -> coalesces into single delete preserving base_row
+    outbox = core.coalesce_outbox_update(outbox, "e2", {"title": "Cab"}, base_row=synced_e2)
+    outbox = core.coalesce_outbox_delete(outbox, "e2", base_row=synced_e2)
+    assert len(outbox) == 3 and outbox[2]["op"] == "delete"
+    assert outbox[2]["base_row"]["id"] == "e2"
+
+    # 5. Base currency deduplication
+    outbox = core.coalesce_outbox_base_currency(outbox, u1, "RON")
+    outbox = core.coalesce_outbox_base_currency(outbox, u1, "USD")
+    assert len(outbox) == 4 and outbox[3] == {
+        "op": "base_currency",
+        "user_id": u1,
+        "base_currency": "USD",
+    }
+
+    # Verify overlay rows and exact balance equivalence with full ledger recomputation
+    effective_rows = core.apply_outbox_to_expenses(server_rows, outbox)
+    assert [r["id"] for r in effective_rows] == ["e3", "e1"]
+    assert all(r.get("_pending") is True for r in effective_rows)
+
+    effective_balances = core.compute_effective_balances(server_balances, outbox, u1)
+    assert effective_balances == core.compute_balances(effective_rows, u1)
+    assert effective_balances == [
+        {"currency": "RON", "net_cents": 1500},
+        {"currency": "USD", "net_cents": 4000},
+    ]
+
+    effective_tags = core.compute_effective_tags(["food", "transport"], effective_rows)
+    assert effective_tags == ["coffee", "food", "transport", "travel"]

@@ -85,6 +85,10 @@
             </nav>
 
             <div class="header-right">
+                <button type="button" id="sync-status-pill" class="sync-pill" title="Sync status" hidden>
+                    <span id="sync-status-dot" class="sync-dot" aria-hidden="true"></span>
+                    <span id="sync-status-text">Offline</span>
+                </button>
                 <button type="button" id="header-user-pill" class="user-pill" title="Account settings" hidden>
                     <span id="header-user-avatar" class="avatar-xs">?</span>
                     <span id="header-user-name" class="user-pill-name">Me</span>
@@ -467,6 +471,16 @@
                         </small>
                     </div>
 
+                    <div id="settings-sync-group" class="settings-group settings-sync-row">
+                        <div class="settings-sync-meta">
+                            <span class="field-label">Offline sync</span>
+                            <small id="settings-sync-status" class="muted-label">All changes synced</small>
+                        </div>
+                        <button type="button" id="settings-sync-btn" class="refresh-btn" hidden>
+                            Sync now
+                        </button>
+                    </div>
+
                     <div id="local-user-switcher" class="settings-group" hidden>
                         <label for="local-user-select">Act as local user</label>
                         <select id="local-user-select"></select>
@@ -506,6 +520,36 @@
 
     <!-- Non-blocking confirmation toast -->
     <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+    <script>
+        if ("serviceWorker" in navigator) {
+            const warmRuntimeAssets = () => {
+                navigator.serviceWorker.ready
+                    .then((reg) => {
+                        const target = reg.active || navigator.serviceWorker.controller;
+                        if (!target || typeof performance === "undefined") return;
+                        const urls = performance
+                            .getEntriesByType("resource")
+                            .map((entry) => entry.name)
+                            .filter(Boolean);
+                        if (urls.length > 0) {
+                            target.postMessage({ type: "WARM_RESOURCES", urls });
+                        }
+                    })
+                    .catch(() => {});
+            };
+            navigator.serviceWorker
+                .register("./sw.js", { scope: "./" })
+                .then(() => {
+                    window.addEventListener("load", () => {
+                        warmRuntimeAssets();
+                        setTimeout(warmRuntimeAssets, 3000);
+                    });
+                    window.addEventListener("py:ready", warmRuntimeAssets);
+                })
+                .catch(() => {});
+        }
+    </script>
 
     <script type="mpy" src="./app.py" config="./pyscript.json"></script>
 </body>

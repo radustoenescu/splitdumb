@@ -388,6 +388,63 @@ button,
     transition: border-color 0.15s ease, transform 0.1s ease;
 }
 
+.sync-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    width: auto;
+    margin: 0;
+    padding: 0.22rem 0.58rem;
+    border-radius: 999px;
+    background: var(--sd-warn-bg);
+    border: 1px solid var(--sd-warn-border);
+    color: var(--sd-warn-text);
+    font-size: 0.74rem;
+    font-weight: 700;
+    line-height: 1.2;
+    box-shadow: none;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: opacity 0.15s ease, transform 0.1s ease;
+}
+
+.sync-pill:active {
+    transform: scale(0.96);
+}
+
+.sync-pill.is-syncing {
+    background: var(--sd-accent-soft);
+    border-color: var(--sd-accent-border);
+    color: var(--sd-accent);
+}
+
+.sync-pill.is-error {
+    background: var(--sd-neg-bg);
+    border-color: var(--sd-neg-border);
+    color: var(--sd-neg);
+}
+
+.sync-dot {
+    width: 0.44rem;
+    height: 0.44rem;
+    border-radius: 999px;
+    background: currentColor;
+    flex-shrink: 0;
+}
+
+@keyframes sd-pulse {
+    0%, 100% {
+        opacity: 1;
+    }
+    50% {
+        opacity: 0.35;
+    }
+}
+
+.sync-pill.is-syncing .sync-dot {
+    animation: sd-pulse 0.9s ease-in-out infinite;
+}
+
 .user-pill:hover {
     border-color: var(--sd-accent);
 }
@@ -424,6 +481,20 @@ button,
 
     .header-right {
         margin-left: auto;
+        gap: 0.38rem;
+        min-width: 0;
+    }
+
+    .user-pill-name {
+        max-width: 4.75rem;
+    }
+
+    #sync-status-pill:not([hidden]) + #header-user-pill {
+        padding: 0.22rem;
+    }
+
+    #sync-status-pill:not([hidden]) + #header-user-pill .user-pill-name {
+        display: none;
     }
 
     .app-main {
@@ -784,6 +855,10 @@ button,
     border-left: 3.5px solid var(--sd-accent);
 }
 
+.expense-row.is-pending {
+    border-left: 3.5px dashed var(--sd-warn-border);
+}
+
 .expense-date-tile {
     width: 2.65rem;
     height: 2.65rem;
@@ -859,6 +934,17 @@ button,
     background: var(--sd-surface-subtle);
     color: var(--sd-text-muted);
     font-variant-numeric: tabular-nums;
+}
+
+.pending-mini-badge {
+    display: inline-block;
+    padding: 0.04rem 0.42rem;
+    border-radius: 0.35rem;
+    font-size: 0.69rem;
+    font-weight: 700;
+    background: var(--sd-warn-bg);
+    color: var(--sd-warn-text);
+    border: 1px solid var(--sd-warn-border);
 }
 
 .expense-right {
@@ -1593,6 +1679,21 @@ fieldset {
 
 .settings-group {
     margin-bottom: 1rem;
+}
+
+.settings-sync-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    padding: 0.7rem 0.85rem;
+    border-radius: 0.7rem;
+    background: var(--sd-surface-subtle);
+    border: 1px solid var(--sd-border);
+}
+
+.settings-sync-meta .field-label {
+    margin-bottom: 0.1rem;
 }
 
 .settings-actions {

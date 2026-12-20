@@ -459,3 +459,208 @@ def should_auto_refresh(
     if last_sync_ms <= 0:
         return True
     return (now_ms - last_sync_ms) >= cooldown_ms
+
+
+# ---------------------------------------------------------------------------
+# Offline UUID v4, Outbox Coalescing & Optimistic Ledger Overlay (pure Python)
+# ---------------------------------------------------------------------------
+def format_uuid4_from_bytes(raw16: bytes) -> str:
+    """Format 16 random bytes as a lowercase RFC 4122 UUID v4 string."""
+    if len(raw16) != 16:
+        raise ValueError("UUID v4 requires exactly 16 bytes.")
+    buf = bytearray(raw16)
+    buf[6] = (buf[6] & 0x0F) | 0x40
+    buf[8] = (buf[8] & 0x3F) | 0x80
+    hx = "".join(f"{byte:02x}" for byte in buf)
+    return f"{hx[0:8]}-{hx[8:12]}-{hx[12:16]}-{hx[16:20]}-{hx[20:32]}"
+
+
+def coalesce_outbox_upsert(outbox: list[dict], row: dict) -> list[dict]:
+    """Queue a newly created expense/settlement (or update an existing queued upsert)."""
+    eid = str(row["id"])
+    result = [dict(item) for item in outbox]
+    for idx, item in enumerate(result):
+        if item.get("op") == "upsert" and str(item.get("expense_id")) == eid:
+            updated_item = dict(item)
+            updated_item["row"] = dict(row)
+            result[idx] = updated_item
+            return result
+    result.append({"op": "upsert", "expense_id": eid, "row": dict(row)})
+    return result
+
+
+def coalesce_outbox_update(
+    outbox: list[dict],
+    expense_id: str,
+    updates: dict,
+    base_row: dict | None = None,
+) -> list[dict]:
+    """Coalesce an offline update into an existing queued op or append a new update op."""
+    eid = str(expense_id)
+    result = [dict(item) for item in outbox]
+    for idx, item in enumerate(result):
+        if str(item.get("expense_id")) != eid:
+            continue
+        kind = item.get("op")
+        if kind == "upsert":
+            merged_row = dict(item["row"])
+            merged_row.update(updates)
+            merged_row["id"] = eid
+            updated_item = dict(item)
+            updated_item["row"] = merged_row
+            result[idx] = updated_item
+            return result
+        if kind == "update":
+            merged_updates = dict(item.get("updates") or {})
+            merged_updates.update(updates)
+            updated_item = dict(item)
+            updated_item["updates"] = merged_updates
+            if updated_item.get("base_row") is None and base_row is not None:
+                updated_item["base_row"] = dict(base_row)
+            result[idx] = updated_item
+            return result
+    result.append(
+        {
+            "op": "update",
+            "expense_id": eid,
+            "updates": dict(updates),
+            "base_row": dict(base_row) if base_row is not None else None,
+        }
+    )
+    return result
+
+
+def coalesce_outbox_delete(
+    outbox: list[dict],
+    expense_id: str,
+    base_row: dict | None = None,
+) -> list[dict]:
+    """Coalesce an offline delete: drop unsynced upserts or convert queued updates to delete."""
+    eid = str(expense_id)
+    result = [dict(item) for item in outbox]
+    for idx, item in enumerate(result):
+        if str(item.get("expense_id")) != eid:
+            continue
+        kind = item.get("op")
+        if kind == "upsert":
+            result.pop(idx)
+            return result
+        if kind == "update":
+            preserved_base = item.get("base_row") or (
+                dict(base_row) if base_row is not None else None
+            )
+            result[idx] = {
+                "op": "delete",
+                "expense_id": eid,
+                "base_row": preserved_base,
+            }
+            return result
+        if kind == "delete":
+            return result
+    result.append(
+        {
+            "op": "delete",
+            "expense_id": eid,
+            "base_row": dict(base_row) if base_row is not None else None,
+        }
+    )
+    return result
+
+
+def coalesce_outbox_base_currency(
+    outbox: list[dict], user_id: str, base_currency: str
+) -> list[dict]:
+    """Queue a profile base_currency change, replacing any prior pending one for the same user."""
+    uid = str(user_id)
+    ccy = base_currency.upper()
+    result = [dict(item) for item in outbox]
+    for idx, item in enumerate(result):
+        if item.get("op") == "base_currency" and str(item.get("user_id")) == uid:
+            result[idx] = {"op": "base_currency", "user_id": uid, "base_currency": ccy}
+            return result
+    result.append({"op": "base_currency", "user_id": uid, "base_currency": ccy})
+    return result
+
+
+def apply_outbox_to_expenses(cached_expenses: list[dict], outbox: list[dict]) -> list[dict]:
+    """Overlay pending outbox mutations onto cached server expenses (descending date order)."""
+    by_id: dict[str, dict] = {}
+    for exp in cached_expenses:
+        row = dict(exp)
+        row.pop("_pending", None)
+        by_id[str(row["id"])] = row
+
+    for item in outbox:
+        kind = item.get("op")
+        if kind == "upsert":
+            row = dict(item["row"])
+            row["_pending"] = True
+            by_id[str(row["id"])] = row
+        elif kind == "update":
+            eid = str(item["expense_id"])
+            base = by_id.get(eid)
+            if base is None and item.get("base_row"):
+                base = dict(item["base_row"])
+            if base is not None:
+                merged = dict(base)
+                merged.update(item.get("updates") or {})
+                merged["id"] = eid
+                merged["_pending"] = True
+                by_id[eid] = merged
+        elif kind == "delete":
+            by_id.pop(str(item["expense_id"]), None)
+
+    return sorted(
+        by_id.values(),
+        key=lambda e: (str(e.get("expense_date") or ""), str(e.get("created_at") or "")),
+        reverse=True,
+    )
+
+
+def compute_effective_balances(
+    server_balances: list[dict], outbox: list[dict], user_id: str
+) -> list[dict]:
+    """Apply exact integer-cent deltas from pending outbox ops onto last-known server balances."""
+    totals: dict[str, int] = {}
+    for item in server_balances:
+        ccy = str(item["currency"]).upper()
+        totals[ccy] = totals.get(ccy, 0) + int(item["net_cents"])
+
+    for op in outbox:
+        kind = op.get("op")
+        if kind == "upsert":
+            row = op["row"]
+            ccy = str(row["currency"]).upper()
+            totals[ccy] = totals.get(ccy, 0) + user_impact_cents(row, user_id)
+        elif kind == "update":
+            base = op.get("base_row")
+            if base:
+                old_ccy = str(base["currency"]).upper()
+                totals[old_ccy] = totals.get(old_ccy, 0) - user_impact_cents(base, user_id)
+                updated = dict(base)
+                updated.update(op.get("updates") or {})
+                new_ccy = str(updated["currency"]).upper()
+                totals[new_ccy] = totals.get(new_ccy, 0) + user_impact_cents(updated, user_id)
+        elif kind == "delete":
+            base = op.get("base_row")
+            if base:
+                old_ccy = str(base["currency"]).upper()
+                totals[old_ccy] = totals.get(old_ccy, 0) - user_impact_cents(base, user_id)
+
+    return [
+        {"currency": ccy, "net_cents": net}
+        for ccy, net in sorted(totals.items())
+        if net != 0
+    ]
+
+
+def compute_effective_tags(
+    server_tags: list[str], effective_expenses: list[dict]
+) -> list[str]:
+    """Return sorted union of last-known server tags and tags on effective expenses."""
+    tags: set[str] = {str(t) for t in server_tags if t}
+    for exp in effective_expenses:
+        for tag in exp.get("tags") or []:
+            if tag:
+                tags.add(str(tag))
+    return sorted(tags)

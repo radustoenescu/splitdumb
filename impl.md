@@ -30,11 +30,12 @@ Browser (GitHub Pages: https://radu.ro/splitdumb/ or http://localhost:8000/)
 | `index.html` | Browser | Semantic HTML shell, CDN imports (Pico.css, Supabase JS, PyScript), all 4 screens + Settle `<dialog>`, iOS PWA tags |
 | `style.css` | Browser | Pico.css overrides, mobile safe-area padding, expense cards, tag chips, balance colors |
 | `pyscript.json` | Browser (PyScript) | Maps local `.py` modules (`config.py`, `core.py`, `fx.py`, `backend.py`) into MicroPython's virtual filesystem |
+| `sw.js` | Browser (Service Worker) | Network-first (3.5s timeout) app shell cache + pinned CDN runtime cache (`WARM_RESOURCES` warming) for offline cold-starts without breaking deploy auto-updates |
 | `manifest.json`, `apple-touch-icon.png`, `icon-512.png` | Browser / iOS | Standalone PWA configuration and PNG icons (iOS Safari ignores SVG for `apple-touch-icon`) |
 | `config.py` | **Both** (MicroPython & CPython) | Supabase URL & publishable key, currency list, local mock users, `resolve_mode(hostname, search)` |
 | `core.py` | **Both** (MicroPython & CPython) | Pure domain logic: integer cents parsing/formatting, split basis-point math, tag normalization, balance & settlement calculation, analytics filtering, FX math, calendar date math |
 | `fx.py` | Browser (MicroPython) | Fetches daily rates from `https://api.frankfurter.dev/v1/latest?base=<CCY>` via `pyscript.fetch`, cached per day in `localStorage` |
-| `backend.py` | Browser (`SupabaseBackend`) & Both (`LocalBackend`) | Unified async auth + data interface with production Supabase implementation and `localhost`-only `localStorage` implementation |
+| `backend.py` | Browser (`SupabaseBackend`) & Both (`LocalBackend`, `OfflineSyncBackend`) | Unified async auth + data interface plus `OfflineSyncBackend` localStorage read cache, client-UUID idempotent upserts, and FIFO mutation outbox |
 | `app.py` | Browser (MicroPython) | View state, DOM rendering, delegated `@when` event handlers, pagination, settle dialog |
 | `supabase/schema.sql` | Supabase Postgres 17 | Idempotent DDL: `profiles`, `expenses`, triggers, indexes, RLS policies, `get_balances()` & `get_all_tags()` RPCs |
 | `tests/test_*.py` | Local CPython (`pytest`) | Unit tests for `config.py`, `core.py`, and `LocalBackend` |
@@ -108,6 +109,9 @@ Any new backend method **must** be added to both `SupabaseBackend` and `LocalBac
 | Key | Used By | Purpose |
 |---|---|---|
 | `sb-hwtnzpdsaqccahidazgc-auth-token` | `@supabase/supabase-js` | Persisted JWT access + refresh token (`autoRefreshToken: true`) |
+| `splitdumb_auth_user_<mode>` | `OfflineSyncBackend` | Cached `{id, email}` for offline cold-starts when access JWT is expired |
+| `splitdumb_cache_v1_<mode>_<uid>` | `OfflineSyncBackend` | Last-known server snapshot (`profiles`, `server_balances`, `server_tags`, `expenses`) |
+| `splitdumb_outbox_v1_<mode>_<uid>` | `OfflineSyncBackend` | Persistent FIFO queue of coalesced offline ops (`upsert`, `update`, `delete`, `base_currency`) |
 | `splitdumb_fx_cache_<CCY>` | `fx.py` | Cached daily Frankfurter ECB rates `{fetched_on, date, rates}` |
 | `splitdumb_local_user_id` | `LocalBackend` | Currently active mock user ID in `?mode=local` |
 | `splitdumb_local_profiles` | `LocalBackend` | Mock 2-user `profiles` rows |
